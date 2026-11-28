@@ -29,7 +29,7 @@ body.owner th:nth-child(1),body.owner td:nth-child(1){width:4%}body.owner th:nth
   </style>
 </head>
 <body>
-<header><b>SC Goods Warehouse</b><span id="roleBadge" class="pill"></span><span class="sp"></span><button id="logout" class="hide">Sign out</button></header>
+<header><b>SC Goods Warehouse</b><span id="roleBadge" class="pill"></span><span id="navBox" class="hide"><button id="navPallets" class="primary">Pallets</button> <button id="navFba">FBA Packing</button></span><span class="sp"></span><button id="logout" class="hide">Sign out</button></header>
 <div class="wrap">
   <div id="authCard" class="card">
     <h2>Sign in</h2>
@@ -42,6 +42,7 @@ body.owner th:nth-child(1),body.owner td:nth-child(1){width:4%}body.owner th:nth
     <div id="unassigned" class="card hide"><b>This account is signed in but has not been assigned an Owner or Warehouse role yet.</b><p class="muted">Role assignment only needs to be done once.</p></div>
     <div id="roleCheck" class="card hide"><b>Your access could not be confirmed right now.</b> <span class="muted">You are still signed in. This retries by itself.</span> <button id="roleRetry">Try now</button></div>
 
+    <div id="palletsView">
     <div class="toolbar"><button id="addBtn" class="primary">+ Add Pallet</button><div class="viewToggle"><button id="activeView" class="primary">Active</button><button id="archivedView">Archived</button></div><input id="search" placeholder="Search UPC, FNSKU, item #, ASIN, pallet, location or title"><button id="scanSearch" type="button" class="primary">Scan</button><button id="exportBtn">Export CSV</button><button id="refresh">Refresh</button></div>
     <p id="loadMsg" class="warn"></p>
     <p id="okMsg" class="good"></p>
@@ -62,6 +63,8 @@ body.owner th:nth-child(1),body.owner td:nth-child(1){width:4%}body.owner th:nth
       <th class="colActions">Actions</th>
     </tr></thead><tbody id="tbody"></tbody></table></div>
     <div id="cards" class="cards"></div>
+    </div>
+    <div id="fbaView" class="hide"></div>
   </div>
 </div>
 
@@ -236,10 +239,11 @@ async function getRole(){const {data,error}=await sb.rpc("get_my_role");if(error
 // database confirms the role again. The page says so and retries by itself. The role is read again when the page is returned to
 // and at every token renewal; a changed role or a different account reloads the page.
 let roleUnknown=false,roleTimer=null,userId=null,authGen=0;
-function lockView(){role=null;roleUnknown=true;authGen++;loadSeq++;current=[];document.body.classList.remove("owner");$("#tbody").replaceChildren();$("#roleBadge").textContent="";close("addModal");close("simpleModal");$("#roleCheck").classList.remove("hide");clearTimeout(roleTimer);roleTimer=setTimeout(enter,10000)}
+function lockView(){role=null;roleUnknown=true;authGen++;loadSeq++;closeFba();current=[];document.body.classList.remove("owner");$("#tbody").replaceChildren();$("#roleBadge").textContent="";close("addModal");close("simpleModal");$("#roleCheck").classList.remove("hide");clearTimeout(roleTimer);roleTimer=setTimeout(enter,10000)}
 async function enter(){const {data:{session}}=await sb.auth.getSession();if(!session)return;userId=session.user&&session.user.id;$("#authCard").classList.add("hide");$("#app").classList.remove("hide");$("#logout").classList.remove("hide");
   try{role=await getRole();roleUnknown=false}catch(e){lockView();return}
   clearTimeout(roleTimer);$("#roleCheck").classList.add("hide");
+  $("#navBox").classList.toggle("hide",!role);
   if(!role){$("#unassigned").classList.remove("hide");$("#addBtn").disabled=true;$("#search").disabled=true;return}
   $("#unassigned").classList.add("hide");$("#addBtn").disabled=false;$("#search").disabled=false;document.body.classList.toggle("owner",role==="owner");$("#roleBadge").textContent=role.toUpperCase();await load("")}
 async function returned(){if(document.visibilityState!=="visible")return;if(roleUnknown){enter();return}if(!role)return;try{const now=await getRole();if(now!==role)location.reload()}catch(e){lockView()}}
@@ -638,6 +642,7 @@ async function startScan(target){
 function stopScan(){scanTicket++;try{scanCtl&&scanCtl.stop()}catch(e){}scanCtl=null;$("#scanBox").classList.remove("open")}
 function gotScan(text){
   const v=String(text||"").trim();if(!v)return;
+  if(typeof scanTarget==="function"){scanTarget(v);return}
   if(scanTarget==="upc"){$("#a_upc").value=v;$("#findProduct").click()}
   else{$("#search").value=v;load(v)}
 }
@@ -837,6 +842,20 @@ function duplicateLine(id,title){
 }
 async function reactivate(pid,lid,title,row){const r=row||current.find(x=>Number(x.line_id)===Number(lid));if(!r)return;const onActive=r.pallet_status==="active";const loc=onActive?(r.location||""):prompt("Current location for "+title,r.location||"");if(!onActive&&(!loc||!loc.trim()))return;const cases=askWhole("Cases found",0);if(cases==null)return;const cp=askWhole("Casepack",1,r.casepack);if(cp==null)return;const {error}=await sb.rpc("reactivate_pallet_line_v2",{p_pallet_id:Number(pid),p_line_id:Number(lid),p_expected_version:r.row_version,p_new_location:loc,p_cases:cases,p_casepack:cp});if(error){alert(error.message);if(String(error.message).includes(STALE))load($("#search").value)}else load($("#search").value)}
 async function history(pid){const gen=authGen,{data,error}=await sb.rpc("get_pallet_history_v2",{p_pallet_id:Number(pid)});if(gen!==authGen)return;$("#smTitle").textContent="Pallet History";$("#smBody").innerHTML=error?esc(error.message):(data||[]).map(x=>`<div class="card"><b>${new Date(x.created_at).toLocaleString()}</b><div class="muted">${esc(x.actor_role||"")}</div><p>${esc(x.summary||"Updated.")}</p></div>`).join("")||'<p class="muted">No history yet.</p>';$("#simpleModal").classList.add("open")}
+// ---- FBA Packing section (Stage 4a). Separate file fba-packing.js; labels in fba-labels.js.
+let fbaMod=null,section="pallets",navGen=0;
+function showSection(name){section=name;$("#palletsView").classList.toggle("hide",name!=="pallets");$("#fbaView").classList.toggle("hide",name==="pallets");$("#navPallets").classList.toggle("primary",name==="pallets");$("#navFba").classList.toggle("primary",name!=="pallets")}
+function closeFba(){navGen++;if(typeof scanTarget==="function")stopScan();if(fbaMod)fbaMod.close();$("#fbaView").replaceChildren();$("#navBox").classList.add("hide");showSection("pallets")}
+$("#navPallets").onclick=()=>{if(section==="pallets")return;if(section==="fba"&&fbaMod&&!fbaMod.leave()){alert("Boxes are being saved. Wait for the save to finish.");return}navGen++;if(typeof scanTarget==="function")stopScan();if(fbaMod)fbaMod.close();showSection("pallets");load($("#search").value)};
+$("#navFba").onclick=async()=>{
+  if(!role||section==="fba"||section==="fbaLoading")return;
+  if(!discardOwnerEditor())return;
+  const host=$("#fbaView"),gen=authGen,nav=++navGen;showSection("fbaLoading");
+  try{
+    if(!fbaMod){host.innerHTML='<p class="muted">Loading\u2026</p>';const m=await import("./fba-packing.js");fbaMod=m;if(gen!==authGen||nav!==navGen)return}
+    section="fba";fbaMod.open({sb,host,userId:()=>userId,scanCamera:cb=>startScan(cb)});
+  }catch(e){if(gen!==authGen||nav!==navGen)return;section="fbaError";host.innerHTML=`<p class="warn">FBA Packing could not be loaded (${esc(e&&e.message||e)}). Check the connection and press FBA Packing again.</p>`}
+};
 enter();
 </script>
 </body></html>
