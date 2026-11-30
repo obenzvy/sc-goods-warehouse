@@ -2,7 +2,8 @@
 // confirm the cartons, save the boxes and print their labels, reprint a label; mixed-product boxes, correcting and voiding
 // a box, closing a product as packed short; phone layout. Since 11/30: compact product screen, several cartons of one
 // product in one save, relabel popup after an ASIN scan.
-// Packing never changes inventory: this file calls only the fba_* database functions. Labels are drawn by
+// Packing boxes never changes inventory. The one inventory change this file can ask for is Change pallet
+// (fba_pallet_change_v1), which corrects an existing deduction of a confirmed shipment list. Only fba_* functions are called. Labels are drawn by
 // fba-labels.js (kept separate from the packing logic) and need no Amazon request.
 const LIB = [new URL("./bwip-js-min.js", import.meta.url).href, new URL("./fba-labels.js", import.meta.url).href];
 const PENDING = "scg.portal.fbaPendingSave.v2";   // one unanswered save per browser, whichever shipment or account
@@ -153,12 +154,13 @@ function printLabels(kind, htmlList, my) {
   return new Promise((done, fail) => {
     let f = null;
     try {
-      const L = window.FBALabels, size = kind === "item" ? `${L.inch(L.ITEM.w)} ${L.inch(L.ITEM.h)}` : `${L.inch(L.BOX.w)} ${L.inch(L.BOX.h)}`;
+      const L = window.FBALabels, U = L.UPRIGHT || L.BOX, side = `${L.inch(L.BOX.w)} ${L.inch(L.BOX.h)}`, up = `${L.inch(U.w)} ${L.inch(U.h)}`, ups = kind === "item" ? 0 : htmlList.filter(h => h.includes('data-page="up"')).length,
+        page = kind === "item" ? `${L.inch(L.ITEM.w)} ${L.inch(L.ITEM.h)}` : ups === htmlList.length ? up : side, size = ups && ups < htmlList.length ? `${side} and ${up}` : page;
       document.getElementById("fbaPrintFrame")?.remove();
       f = document.createElement("iframe"); f.id = "fbaPrintFrame"; f.setAttribute("aria-hidden", "true"); f.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
       document.body.appendChild(f);
       const doc = f.contentDocument; doc.open();
-      doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${kind === "item" ? "FNSKU labels" : "Box labels"}</title><style>@page{size:${size};margin:0}html,body{margin:0;padding:0}.lbl{position:relative;box-sizing:border-box;background:#fff;color:#000;overflow:hidden;font-family:Arial,Helvetica,sans-serif;break-after:page;page-break-after:always}</style></head><body>${htmlList.join("")}</body></html>`);
+      doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${kind === "item" ? "FNSKU labels" : "Box labels"}</title><style>@page{size:${page};margin:0}@page fbaup{size:${up};margin:0}@page fbaside{size:${side};margin:0}.lbl.box{page:fbaside}.lbl.box[data-page="up"]{page:fbaup}html,body{margin:0;padding:0}.lbl{position:relative;box-sizing:border-box;background:#fff;color:#000;overflow:hidden;font-family:Arial,Helvetica,sans-serif;break-after:page;page-break-after:always}</style></head><body>${htmlList.join("")}</body></html>`);
       doc.close();
       setTimeout(() => {
         try {
@@ -255,9 +257,10 @@ button.fbaPhoneOnly{display:inline-block}div.fbaPhoneOnly{display:flex}.fbaBoxes
 }
 const pic = it => /^https:\/\/[^\s"'<>]+$/i.test(String(it.image_url || "")) ? `<img src="${esc(it.image_url)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : `<div class="fbaNoPic">No picture</div>`;
 function locText(it) {
+  if ((look[it.item_id] || {}).list_exhausted) return `<span class="muted">No pallet is assigned by the shipment list any more (pallet change)</span>`;
   const p = palletsOf(look[it.item_id]); if (!p.length) return `<span class="muted">No pallet record</span>`;
   const seen = new Set(), out = [];
-  for (const x of p) { const k = x.pallet_number; if (seen.has(k)) continue; seen.add(k); out.push(`<div><b>${esc(x.location || "Unassigned")}</b> <span class="muted">Pallet ${esc(x.pallet_number)}</span></div>`); }
+  for (const x of p) { const k = x.pallet_number + "|" + (x.location || ""); if (seen.has(k)) continue; seen.add(k); out.push(`<div><b>${esc(x.location || "Unassigned")}</b> <span class="muted">Pallet ${esc(x.pallet_number)}</span></div>`); }
   return out.join("");
 }
 function headHtml(back, backText) {
@@ -271,6 +274,7 @@ const scanHtml = label => `<label for="fbaScan" style="font-size:16px">${esc(lab
 function render() {
   if (!ctx) return; style();
   if (relabel && !relabelHere()) closeRelabel();
+  if (pc && !pcHere()) closePc();
   reconcileWork();
   const h = ctx.host, typed = h.querySelector("#fbaScan")?.value || "";      // a scan being typed survives a redraw
   if (view === "list") h.innerHTML = listHtml();
@@ -278,6 +282,7 @@ function render() {
   else if (view === "mixed") h.innerHTML = mixedHtml();
   else if (view === "box") h.innerHTML = boxHtml();
   else h.innerHTML = workHtml();
+  pcAfterDraw(h);
   bind();
   if (typed) { const el = h.querySelector("#fbaScan"); if (el) el.value = typed; }
   if (busy) h.querySelectorAll("input,select,button").forEach(e => { e.disabled = true; });
@@ -471,7 +476,7 @@ function workHtml() {
   const it = itemById(sel), rem = remainingOf(it), mine = boxesOfItem(it.item_id).sort((a, b) => a.box_number - b.box_number);
   const wrong = ver && ver.state === "wrong";
   return `<div class="fbaC">${headHtml("ship", "Back to the packing list")}<div id="fbaNote">${noteHtml()}</div>${warnLeftHtml()}${pendingHtml()}
-    <div class="fbaTop"><div class="card"><div class="fbaProd"><div class="fbaPic">${pic(it)}</div><div style="flex:1;min-width:0"><b style="font-size:16px;line-height:1.2">${esc(it.title || it.msku)}</b><div class="displaySub" style="font-size:12px">MSKU ${esc(it.msku)} · FNSKU ${esc(it.fnsku)}</div><div style="margin-top:4px">${locText(it)}</div>
+    <div class="fbaTop"><div class="card"><div class="fbaProd"><div class="fbaPic">${pic(it)}</div><div style="flex:1;min-width:0"><b style="font-size:16px;line-height:1.2">${esc(it.title || it.msku)}</b><div class="displaySub" style="font-size:12px">MSKU ${esc(it.msku)} · FNSKU ${esc(it.fnsku)}</div><div style="margin-top:4px">${locText(it)}${pcButton(it)}</div>
         <div style="margin-top:4px;font-size:15px">Expected <b>${fmt(it.expected_units)}</b> · Packed <b>${fmt(it.packed_units)}</b> · Remaining <b>${fmt(rem)}</b>${it.expiration_date ? ` · Expires <b>${esc(String(it.expiration_date).slice(0, 10))}</b>` : ""}</div></div></div></div>
       <div class="card"><div class="fbaRow"><input id="fbaScan" class="fbaScan fbaScanSm" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1" placeholder="${saved || !rem ? "Scan the next product" : "Scan product barcode"}" aria-label="${saved || !rem ? "Scan the next product" : "Scan product barcode"}"><button id="fbaCam" type="button">Use camera</button></div>
         <div id="fbaVer">${saved && ver && ver.state !== "wrong" && ver.state !== "none" ? `<div class="muted" style="margin-top:6px">${ver.state === "unknown" ? "This product could not be verified by its barcode." : `This product was verified by ${esc(ver.kind)} ${esc(ver.code)}.`}</div>` : verHtml(it)}</div>
@@ -507,6 +512,299 @@ function showRelabel(it, code) {
   el.querySelector("#fbaRelabelOk").addEventListener("click", e => { if (!e.isTrusted || e.detail === 0) return; if (relabel && relabel.el === el) { closeRelabel(); focusScan(); } });
   if (!relabelBound) { relabelBound = true; for (const t of ["keydown", "keypress", "keyup", "beforeinput", "paste"]) window.addEventListener(t, relabelKeys, true); }
   const a = document.activeElement; if (a && a !== document.body && a.blur) a.blur();
+}
+
+// ---------------------------------------------------------------- change pallet (approved 11/30)
+// The units of a product are taken from another pallet than the one the confirmed shipment list deducted them from, or
+// are missing from that pallet. The database corrects the existing deduction (fba_pallet_change_v1): nothing is deducted
+// twice, units still on the original pallet go back onto its record, missing units never do. The popup shows the
+// deductions the database itself names for this product (fba_pallet_change_options_v1). When it names none that can be
+// relied on, no inventory is changed: the employee can only choose which pallet's carton figures the screen uses.
+// Quantities are warehouse cases and units as the pallet records hold them: nothing is converted to or from the units
+// of the Amazon shipment, and packed boxes are not used for anything here.
+//
+// One request ID per change, kept in this browser together with the exact request from before it is sent until its
+// outcome is known (as box saves are): a change whose answer was lost is only ever sent again unchanged, which the
+// database records once, and until then no other pallet change can be made from this browser.
+const PC_PENDING = "scg.portal.fbaPendingPalletChange.v1";
+let pc = null, pcStyled = false, pcPending = null, pcStorageBound = false;
+const pcHere = () => !!pc && !!detail && view === "work" && Number(sel) === pc.item && !!itemById(sel);
+function closePc() { if (pc) pc.el.remove(); pc = null; document.getElementById("fbaPc")?.remove(); }
+const pcButton = it => palletsOf(look[it.item_id]).length || (look[it.item_id] || {}).list_exhausted ? `<button id="fbaChgPallet" type="button" style="padding:2px 8px;font-size:12px;min-height:0;margin-top:3px"${ver && ver.state === "wrong" ? " disabled" : ""}>Change pallet</button>` : "";
+const pcInt = s => { const t = String(s ?? "").trim(); if (t === "") return 0; return /^\d{1,6}$/.test(t) ? Number(t) : null; };
+const pcPack = p => { const n = Number(p && p.casepack); return Number.isInteger(n) && n >= 1 ? n : null; };
+// A quantity in the pallet's own terms: whole cases when it is a whole number of them, otherwise units.
+const pcQty = (n, pack) => pack && n > 0 && n % pack === 0 ? `${fmt(n / pack)} ${plural(n / pack, "case")} (${fmt(n)} ${plural(n, "unit")})` : `${fmt(n)} ${plural(n, "unit")}`;
+const pcWhere = p => `${esc(p.location || "Unassigned")} · Pallet ${esc(p.pallet_number)}`;
+const pcSame = (a, b) => (a ?? null) === (b ?? null);
+
+// ---- the request kept in this browser
+const PC_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function validPcPending(p) {
+  const q = p && p.params;
+  return !!p && !!q && typeof p.requestId === "string" && PC_UUID.test(p.requestId) && q.p_request_id === p.requestId && Number.isSafeInteger(p.shipmentId) && typeof p.amazonId === "string" && typeof p.text === "string"
+    && Number.isSafeInteger(q.p_item_id) && typeof q.p_movement_id === "string" && PC_UUID.test(q.p_movement_id) && Number.isSafeInteger(q.p_units) && q.p_units >= 1 && (q.p_reason === "present" || q.p_reason === "missing")
+    && (q.p_to_line_id === null || Number.isSafeInteger(q.p_to_line_id)) && Number.isSafeInteger(q.p_from_version) && (q.p_to_version === null || Number.isSafeInteger(q.p_to_version)) && (q.p_to_line_id === null) === (q.p_to_version === null);
+}
+function readPcPending() { try { const p = JSON.parse(localStorage.getItem(PC_PENDING) || "null"); return validPcPending(p) ? p : null; } catch (e) { return null; } }
+// Throws when the browser cannot keep the record: then nothing is sent.
+function keepPcPending(p) { const text = JSON.stringify(p); localStorage.setItem(PC_PENDING, text); if (localStorage.getItem(PC_PENDING) !== text) throw new Error("not kept"); pcPending = p; }
+function dropPcPending(requestId) { try { const p = readPcPending(); if (!p || p.requestId === requestId) localStorage.removeItem(PC_PENDING); } catch (e) {} if (pcPending && pcPending.requestId === requestId) pcPending = null; }
+// Only one tab of this browser can be inside a pallet change at a time (the browser's own lock), as for box saves.
+async function pcExclusive(work) {
+  if (!navigator.locks || !navigator.locks.request) return "unsupported";
+  return navigator.locks.request("scg-portal-fba-pallet-change", { ifAvailable: true }, async lock => { if (!lock) return false; await work(); return true; });
+}
+// The database function refuses with code P0001. The refusals in this list are raised BEFORE it looks for the record of
+// the request, so they say nothing about an earlier attempt. Every other P0001 refusal comes after that look and proves
+// that this request recorded nothing. Any other error (sign-in, lock wait, connection, server) proves nothing.
+const PC_BEFORE_RECEIPT = /access required|isolation level|Request ID, product and pallet entry are required/i;
+const pcSettles = err => err.code === "P0001" && err.status === 400 && !PC_BEFORE_RECEIPT.test(err.raw || err.message);
+function pcOnOpen() {
+  pcPending = readPcPending();
+  if (!pcStorageBound) { pcStorageBound = true; window.addEventListener("storage", e => { if (e.key === PC_PENDING && ctx) { pcPending = readPcPending(); if (!busy) render(); } }); }
+}
+const pcPendingHtml = () => !pcPending ? "" : `<div class="fbaBlock fba-amber" id="fbaPcPending"><b>The last pallet change on this computer had no answer</b> (shipment ${esc(pcPending.amazonId)}: ${esc(pcPending.text)}). It is not known whether it was recorded. No other pallet change can be made until this is checked. Press Check pallet change: it cannot be recorded twice. <button id="fbaPcCheck" class="primary" type="button">Check pallet change</button></div>`;
+// Called by render() after the screen was drawn: the note about an unanswered pallet change sits above every screen.
+function pcAfterDraw(h) {
+  if (!pcPending) return;
+  h.insertAdjacentHTML("afterbegin", pcPendingHtml());
+  const b = h.querySelector("#fbaPcCheck"); if (b) { b.tabIndex = -1; b.addEventListener("click", e => { if (!e.isTrusted || e.detail === 0) return; checkPcPending(); }); }   // it can record the change: a real click or tap only, as Confirm
+}
+const pcDoneText = (p, res) => { const fr = res && res.from || {}, t2 = res && res.to, n = p.params.p_units;
+  if (!res || !res.from) return "It is on record.";                 // a repeat answered without the pallet details (the caller may not see that shipment now)
+  return `${fmt(n)} warehouse ${plural(n, "unit")} ${p.params.p_reason === "present" ? `put back onto Pallet ${fr.pallet_number}${fr.reinstated ? " (active again)" : ""}` : `reported missing from Pallet ${fr.pallet_number} (not put back)`}${t2 ? ` and taken from Pallet ${t2.pallet_number}${t2.archived ? " (now empty, archived)" : ""}` : ""}.`; };
+// Sends the kept request exactly as it is. Returns { res } when recorded (now or earlier), { refused } when the database
+// proved that it recorded nothing, { open } when the outcome is still not known. The kept record is dropped only in the
+// first two cases.
+async function pcSend(p) {
+  let res = null, err = null;
+  try { res = await rpc("fba_pallet_change_v1", p.params); } catch (e) { err = e; }
+  if (!err) { dropPcPending(p.requestId); return { res }; }
+  if (pcSettles(err)) { dropPcPending(p.requestId); return { refused: err }; }
+  return { open: err };
+}
+async function afterPc(my, shipId) {
+  const same = !!detail && Number(detail.shipment.shipment_id) === shipId; let read = true;
+  if (same) read = await reread(my, shipId);
+  if (my !== sess) return false;
+  if (same && view === "work") { const now = itemById(sel); if (!now) { view = "ship"; sel = null; ver = null; cfg = null; saved = null; } else if (!saved) { cfg = newCfg(now); markWork(); } }   // the cartons now come from the pallet actually used
+  return read;
+}
+async function checkPcPending() {
+  if (busy || printBusy || pc) return;
+  if (scanWaiting()) return;
+  const my = sess; busy = true; note = null; ++gen; render();
+  let got = false;
+  try {
+    got = await pcExclusive(async () => {
+      if (my !== sess) return;
+      const p = readPcPending(); pcPending = p;
+      if (!p) { await afterPc(my, detail ? Number(detail.shipment.shipment_id) : -1); if (my !== sess) return; busy = false; note = { level: "grey", text: "The pallet change was already checked in another tab." }; render(); return; }
+      const r = await pcSend(p); if (my !== sess) return;
+      if (r.open) { busy = false; note = { level: "red", text: `Still no answer (${r.open.message}). It is not known whether the pallet change was recorded. Press Check pallet change again.` }; render(); return; }
+      const read = await afterPc(my, p.shipmentId); if (my !== sess) return;
+      busy = false;
+      note = r.res ? { level: read ? "green" : "amber", title: "PALLET CHANGED", text: "The pallet change was recorded, once: " + pcDoneText(p, r.res) + (read ? "" : " The shipment could not be read again: press Refresh.") }
+        : { level: "red", title: "NOT CHANGED", text: "The pallet change was not recorded: " + r.refused.message };
+      render();
+    });
+  } catch (e) { if (my === sess) { busy = false; pcPending = readPcPending(); note = { level: "red", text: "The check stopped unexpectedly (" + (e && e.message || e) + "). Press Check pallet change again." }; render(); } return; }
+  if (got !== true && my === sess) { busy = false; pcPending = readPcPending(); note = got === "unsupported" ? { level: "red", title: "NOT CHECKED", text: "This browser cannot protect a pallet change against a second tab. Use a current version of Chrome or Edge." } : { level: "red", title: "NOT CHECKED", text: "Another tab of this browser is recording a pallet change right now. Wait for it to finish and press Refresh." }; render(); }
+}
+
+function pcStyle() {
+  if (pcStyled) return; pcStyled = true;
+  const s = document.createElement("style");
+  s.textContent = `.fbaPcBox{max-width:860px;padding:14px 18px;font-size:14px}.fbaPcBox h2{margin:0 0 4px;font-size:19px}.fbaPcBox .sec{font-weight:700;margin:12px 0 5px}
+.fbaPcBox .from{border:1px solid #d8dee8;border-radius:8px;padding:8px 10px;background:#f5f7fa;display:flex;gap:8px;align-items:flex-start;margin-top:5px;font-size:14px;color:inherit;font-weight:400}.fbaPcBox .from.on{border:2px solid #1769aa}.fbaPcBox .from.off{color:#65758b}
+.fbaPcBox .q{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}.fbaPcBox .q label{margin-bottom:1px;font-size:11px}.fbaPcBox .q input{width:100px;font-size:18px;font-weight:700;padding:5px 8px}.fbaPcBox .q .eq{padding-bottom:7px}
+.fbaPcBox .opt{display:flex;gap:8px;align-items:flex-start;border:1px solid #d8dee8;border-radius:8px;padding:7px 10px;margin-top:5px;font-size:14px;color:inherit;font-weight:400}.fbaPcBox .opt.on{border:2px solid #1769aa;background:#f2f8fd}
+.fbaPcBox input[type=radio]{width:auto;margin-top:3px}.fbaPcBox .opt small{display:block;color:#53657a}
+.fbaPcBox table{width:100%;border-collapse:collapse;table-layout:auto}.fbaPcBox th,.fbaPcBox td{padding:5px 8px;text-align:left;border-bottom:1px solid #edf0f4;width:auto!important;white-space:normal}.fbaPcBox th{position:static}.fbaPcBox tr.on td{background:#f2f8fd;font-weight:700}
+.fbaPcBox .res{border-top:2px solid #17365d;margin-top:12px;padding-top:8px}.fbaPcBox .res div{margin:2px 0}.fbaPcBox .btns{display:flex;gap:10px;justify-content:flex-end;margin-top:12px}.fbaPcBox .btns button{padding:9px 18px;font-size:15px}
+.fbaPcBox button:disabled{opacity:.5;cursor:not-allowed}@media(max-width:700px){.fbaPcBox{height:auto!important;max-height:100vh!important}.fbaPcBox .q input{width:100%}.fbaPcBox .btns button{flex:1;min-height:44px}}`;
+  document.head.appendChild(s);
+}
+// The replacement must be another PALLET holding the same warehouse product as the pallet line the units were taken from.
+const pcOthers = f => !f ? [] : pc.opt.to.filter(p => Number(p.pallet_id) !== Number(f.pallet_id) && Number(p.product_id) === Number(f.product_id));
+// What the popup says and whether Confirm is held. Reads pc only.
+function pcEval() {
+  const f = pc.from == null ? null : pc.opt.from[pc.from], pack = pcPack(f), out = { f, pack, N: 0, to: null, hold: null, lines: [] };
+  if (!f || f.count_changed) { out.hold = "Choose the pallet the units were to come from."; return out; }
+  const c = pack ? pcInt(pc.cases) : 0, u = pcInt(pc.units);
+  if (c == null || u == null) { out.hold = "Enter whole numbers only."; return out; }
+  const N = c * (pack || 0) + u; out.N = N;
+  if (N < 1) { out.hold = pack ? "Enter the cases or units that are not coming from this pallet." : "Enter the units that are not coming from this pallet."; return out; }
+  if (N > Number(f.units)) { out.hold = `Only ${pcQty(Number(f.units), pack)} were taken from this pallet. Enter that or less.`; return out; }
+  if (pc.reason !== "present" && pc.reason !== "missing") { out.hold = "Say whether the units are still on the pallet or missing."; return out; }
+  if (pc.to == null) { out.hold = "Choose where the units are taken from instead."; return out; }
+  const to = pc.to === "none" ? null : pcOthers(f).find(p => Number(p.line_id) === Number(pc.to)); out.to = to;
+  if (pc.to !== "none" && !to) { out.hold = "Choose where the units are taken from instead."; return out; }
+  if (to && N > Number(to.available_units)) { out.hold = `Pallet ${to.pallet_number} only has ${pcQty(Number(to.available_units), pcPack(to))} available.`; return out; }
+  const av = Number(f.available_units), arch = f.status === "archived";
+  if (pc.reason === "present") out.lines.push(`Pallet ${esc(f.pallet_number)} (${esc(f.location || "Unassigned")}): available units ${fmt(av)} → <b>${fmt(av + N)}</b>${arch ? ", brought back from Archived to Active" : ""}.`);
+  else out.lines.push(`Pallet ${esc(f.pallet_number)} (${esc(f.location || "Unassigned")}): <b>no change</b>. The ${fmt(N)} missing ${plural(N, "unit")} stay deducted and are never put back${arch ? "; the pallet stays archived" : ""}.`);
+  if (to) { const left = Number(to.available_units) - N; out.lines.push(`Pallet ${esc(to.pallet_number)} (${esc(to.location || "Unassigned")}): available units ${fmt(Number(to.available_units))} → <b>${fmt(left)}</b>${left === 0 ? " (archived only if nothing at all is left on the pallet)" : ""}.`); }
+  else out.lines.push(`The ${fmt(N)} warehouse ${plural(N, "unit")} are not taken from another pallet.`);
+  if (pc.reason === "present" && to) out.lines.push("Total warehouse inventory of this product: unchanged.");
+  out.lines.push("The packing figures of the Amazon shipment are not changed by this.");
+  out.text = `${fmt(N)} warehouse ${plural(N, "unit")} ${pc.reason === "present" ? "still on" : "missing from"} Pallet ${f.pallet_number}${to ? `, taken from Pallet ${to.pallet_number}` : ", not taken from another pallet"}`;
+  return out;
+}
+function pcResHtml(ev) {
+  return `${ev.hold ? `<div class="warn">${esc(ev.hold)}</div>` : `<b>What will be recorded</b>${ev.lines.map(l => `<div>${l}</div>`).join("")}`}${pc.msg ? `<div class="fbaBlock fba-${pc.msg.level}" role="alert">${esc(pc.msg.text)}</div>` : ""}`;
+}
+// Only the result lines and the Confirm button follow each keystroke: the fields keep the cursor.
+function pcUpdate() {
+  if (!pc || pc.mode === "carton") return; const ev = pcEval(), el = pc.el;
+  const eq = el.querySelector("#fbaPcEq"); if (eq) eq.innerHTML = ev.f && pcInt(pc.cases) != null && pcInt(pc.units) != null && ev.N > 0 ? `= <b>${fmt(ev.N)} ${plural(ev.N, "unit")}</b>` : "";
+  el.querySelector("#fbaPcRes").innerHTML = pcResHtml(ev);
+  const ok = el.querySelector("#fbaPcOk"); if (ok) ok.disabled = !!ev.hold || pc.sending;
+  el.querySelectorAll("input,#fbaPcAll").forEach(x => { x.disabled = pc.sending || x.dataset.off === "1"; });
+  const cancel = el.querySelector("#fbaPcCancel"); if (cancel) cancel.disabled = pc.sending;
+}
+const pcHead = it => `<h2>Change pallet</h2><div class="muted" style="font-size:13px">${esc(it.title || it.msku)} · FNSKU ${esc(it.fnsku)}</div>`;
+// Enter does nothing in the popup, in a field or on a button (a scanner ends every scan with Enter)
+const pcNoEnter = el => { if (el.dataset.noEnter) return; el.dataset.noEnter = "1"; el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); } }, true); };
+function pcDraw() {
+  if (pc.mode === "carton") { pcDrawCarton(); return; }
+  const it = itemById(pc.item), o = pc.opt, f = pc.from == null ? null : o.from[pc.from], pack = pcPack(f), el = pc.el, many = o.from.length > 1;
+  const others = pcOthers(f);
+  if (pc.to != null && pc.to !== "none" && !others.some(p => Number(p.line_id) === Number(pc.to))) pc.to = null;
+  const fromRow = (e, i) => { const pk = pcPack(e);
+    return `<label class="from${many && pc.from === i ? " on" : ""}${e.count_changed ? " off" : ""}">${many ? `<input type="radio" name="fbaPcFrom" value="${i}"${pc.from === i ? " checked" : ""}${e.count_changed ? ' disabled data-off="1"' : ""}>` : ""}<span><b>${pcWhere(e)}</b> · <b>${pcQty(Number(e.units), pk)}</b> taken${pk ? `, ${fmt(pk)} per case` : ""}${e.list_date ? ` · confirmed list ${esc(shortDate(e.list_date))}` : ""} · available now: ${fmt(Number(e.available_units))} ${plural(Number(e.available_units), "unit")}${e.status === "archived" ? ", archived" : ""}${e.count_changed ? `<br><b>Cannot be changed here:</b> the count of this pallet was changed after these units were deducted. No inventory is changed for it.` : ""}</span></label>`; };
+  el.innerHTML = `<div class="modalbox fbaPcBox" role="dialog" aria-modal="true" aria-label="Change pallet">${pcHead(it)}
+    <div class="sec">Taken by the confirmed shipment list <span class="muted" style="font-weight:400">(warehouse units, as on the pallet records)</span></div>${o.from.map(fromRow).join("")}
+    ${f ? `<div class="sec">How much of this is NOT coming from Pallet ${esc(f.pallet_number)}?</div>
+    <div class="q">${pack ? `<div><label for="fbaPcCases">Cases</label><input id="fbaPcCases" inputmode="numeric" maxlength="6" autocomplete="off" value="${esc(pc.cases)}"></div>` : ""}<div><label for="fbaPcUnits">${pack ? "Loose units" : "Units"}</label><input id="fbaPcUnits" inputmode="numeric" maxlength="6" autocomplete="off" value="${esc(pc.units)}"></div><span class="eq" id="fbaPcEq"></span><button type="button" id="fbaPcAll">All ${pcQty(Number(f.units), pack)}</button></div>
+    <div class="sec">Why?</div>
+    <label class="opt${pc.reason === "present" ? " on" : ""}"><input type="radio" name="fbaPcWhy" value="present"${pc.reason === "present" ? " checked" : ""}><span><b>They are still on Pallet ${esc(f.pallet_number)}</b><small>Hard to reach, or taken from another pallet instead. They go back onto Pallet ${esc(f.pallet_number)}'s record.</small></span></label>
+    <label class="opt${pc.reason === "missing" ? " on" : ""}"><input type="radio" name="fbaPcWhy" value="missing"${pc.reason === "missing" ? " checked" : ""}><span><b>They are missing from Pallet ${esc(f.pallet_number)}</b><small>Not physically there. They are NOT put back onto any record.</small></span></label>
+    <div class="sec">Take them from</div>
+    <table><thead><tr><th></th><th>Location</th><th>Pallet</th><th>Available units</th><th>Carton on record</th></tr></thead><tbody>
+      ${others.map(p => `<tr class="${Number(pc.to) === Number(p.line_id) ? "on" : ""}"><td><input type="radio" name="fbaPcTo" value="${esc(p.line_id)}" aria-label="Pallet ${esc(p.pallet_number)}"${Number(pc.to) === Number(p.line_id) ? " checked" : ""}></td><td>${esc(p.location || "Unassigned")}</td><td>${esc(p.pallet_number)}</td><td>${pcQty(Number(p.available_units), pcPack(p))}</td><td>${palletLine(p)}</td></tr>`).join("")}
+      <tr class="${pc.to === "none" ? "on" : ""}"><td><input type="radio" name="fbaPcTo" value="none" aria-label="No other pallet"${pc.to === "none" ? " checked" : ""}></td><td colspan="4"><span class="muted" style="font-size:13px">No other pallet: they are not taken from anywhere else</span></td></tr></tbody></table>` : ""}
+    <div class="res" id="fbaPcRes"></div>
+    <div class="btns">${!saved && cfg && !it.closed_short ? `<button type="button" id="fbaPcCartons" style="margin-right:auto">Carton figures only</button>` : ""}<button type="button" id="fbaPcCancel">Cancel</button><button type="button" id="fbaPcOk" class="primary" tabindex="-1" style="font-weight:700">Confirm change</button></div></div>`;
+  const q = s => el.querySelector(s);
+  el.querySelectorAll("[name=fbaPcFrom]").forEach(r => r.addEventListener("change", () => { if (pc.sending) return; pc.from = Number(r.value); pc.cases = ""; pc.units = ""; pc.to = null; pc.msg = null; pcDraw(); }));
+  for (const [id, key] of [["#fbaPcCases", "cases"], ["#fbaPcUnits", "units"]]) { const inp = q(id); if (inp) inp.addEventListener("input", () => { pc[key] = inp.value; pc.msg = null; pcUpdate(); }); }
+  const all = q("#fbaPcAll"); if (all) all.addEventListener("click", () => { if (pc.sending) return; const n = Number(f.units); pc.cases = pack ? String(Math.floor(n / pack)) : ""; pc.units = pack ? (n % pack ? String(n % pack) : "") : String(n); pc.msg = null; pcDraw(); });
+  el.querySelectorAll("[name=fbaPcWhy]").forEach(r => r.addEventListener("change", () => { if (pc.sending) return; pc.reason = r.value; pc.msg = null; pcDraw(); }));
+  el.querySelectorAll("[name=fbaPcTo]").forEach(r => r.addEventListener("change", () => { if (pc.sending) return; pc.to = r.value === "none" ? "none" : Number(r.value); pc.msg = null; pcDraw(); }));
+  q("#fbaPcCancel").addEventListener("click", () => { if (!pc || pc.sending) return; closePc(); focusScan(); });
+  const onlyCartons = q("#fbaPcCartons"); if (onlyCartons) onlyCartons.addEventListener("click", () => { if (!pc || pc.sending) return;
+    const blocked = o.from.filter(e => e.count_changed);
+    pc = { el, item: pc.item, mode: "carton", pallets: pcCartonPallets(o, pc.item), pick: null, canPick: true,
+      why: (blocked.length ? `The count of Pallet ${[...new Set(blocked.map(e => e.pallet_number))].join(", ")} was changed after these units were deducted, so that deduction can no longer be corrected. ` : "") + "Choose the pallet whose carton figures the screen should use." };
+    pcDrawCarton(); });
+  // only a real click or tap confirms: a click made by a key carries no pointer press
+  q("#fbaPcOk").addEventListener("click", e => { if (!e.isTrusted || e.detail === 0) return; pcConfirm(); });
+  pcNoEnter(el);
+  pcUpdate();
+}
+// Carton figures only: the pallets of the product on record, and the ones the screen already shows.
+function pcCartonPallets(opt, id) {
+  const seen = new Set(), pallets = [];
+  for (const p of [...opt.to.map(p => ({ source: "record", line_id: p.line_id, pallet_number: p.pallet_number, location: p.location, casepack: p.casepack, box_dimensions: p.box_dimensions, box_weight_lb: p.box_weight_lb })), ...palletsOf(look[id])]) { const k = Number(p.line_id); if (seen.has(k)) continue; seen.add(k); pallets.push(p); }
+  return pallets;
+}
+// The only thing chosen here is which pallet's carton figures the screen uses. This changes no inventory and calls no
+// inventory function. Shown by itself when no deduction can be corrected, and from the popup's "Carton figures only"
+// whenever the employee packs from a pallet whose deduction cannot be corrected (or wants no inventory change).
+function pcDrawCarton() {
+  const it = itemById(pc.item), el = pc.el, ps = pc.pallets;
+  el.innerHTML = `<div class="modalbox fbaPcBox" role="dialog" aria-modal="true" aria-label="Change pallet">${pcHead(it)}
+    <div class="fbaBlock fba-grey" style="margin-top:10px">${esc(pc.why)} <b>No inventory is changed here.</b></div>
+    ${ps.length && pc.canPick ? `<div class="sec">Use the carton figures of the pallet you are packing from</div>
+    <table><thead><tr><th></th><th>Location</th><th>Pallet</th><th>Carton on record</th></tr></thead><tbody>
+      ${ps.map((p, i) => `<tr class="${pc.pick === i ? "on" : ""}"><td><input type="radio" name="fbaPcPick" value="${i}" aria-label="Pallet ${esc(p.pallet_number)}"${pc.pick === i ? " checked" : ""}></td><td>${esc(p.location || "Unassigned")}</td><td>${esc(p.pallet_number)}</td><td>${palletLine(p)}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">${ps.length ? "The boxes of this product are already saved or it is closed; nothing is left to choose." : "No pallet of this product is on record. Enter the carton figures of the pallet in front of you."}</p>`}
+    <div class="btns"><button type="button" id="fbaPcCancel">Cancel</button>${ps.length && pc.canPick ? `<button type="button" id="fbaPcUse" class="primary" style="font-weight:700"${pc.pick == null ? " disabled" : ""}>Use these carton figures</button>` : ""}</div></div>`;
+  el.querySelectorAll("[name=fbaPcPick]").forEach(r => r.addEventListener("change", () => { pc.pick = Number(r.value); pcDrawCarton(); }));
+  el.querySelector("#fbaPcCancel").addEventListener("click", () => { closePc(); focusScan(); });
+  const use = el.querySelector("#fbaPcUse"); if (use) use.addEventListener("click", e => {
+    if (!e.isTrusted || e.detail === 0 || !pc || pc.pick == null || busy || saved || !cfg) return;
+    const p = pc.pallets[pc.pick], now = itemById(pc.item); closePc(); if (!now) return;
+    cfg.choices = cartonChoices([p]); cfg.chosen = 0; fillCfg(cfg, now); markWork();
+    note = { level: "grey", text: `The carton figures are now those of Pallet ${p.pallet_number}. No inventory was changed.` }; render(); });
+  pcNoEnter(el);
+}
+async function openPalletChange() {
+  if (busy || printBusy || pc || relabel || view !== "work" || !detail) return;
+  if (scanWaiting()) return;
+  if (pcPending) { say("red", "Check the last pallet change first (above)."); return; }
+  const it = itemById(sel); if (!it || (ver && ver.state === "wrong")) return;
+  const my = sess, id = Number(it.item_id), shipId = Number(detail.shipment.shipment_id); busy = true; note = null; render();
+  let opt = null, err = null;
+  try { opt = await rpc("fba_pallet_change_options_v1", { p_item_id: id }); } catch (e) { err = e; }
+  if (my !== sess) return;
+  if (!err && opt && !pcSame(opt.list_key, (look[id] || {}).list_key)) {
+    // The deductions that stand for this product are not the ones this screen was drawn from (a newer confirmed list, or a
+    // pallet change made elsewhere). The screen is read again; nothing is opened on the old picture.
+    const read = await reread(my, shipId); if (my !== sess) return;
+    busy = false; const now = itemById(sel); if (!now) { view = "ship"; sel = null; ver = null; cfg = null; saved = null; render(); return; }
+    if (!saved) { cfg = newCfg(now); markWork(); }
+    note = { level: "amber", text: read ? "The pallets of this product were changed since this screen was opened (a newer shipment list, or a pallet change by someone else). The screen now shows them as they are. Check the pallet shown, then press Change pallet again." : "The pallets of this product could not be read again. Press Refresh, then Change pallet again." };
+    render(); return;
+  }
+  busy = false;
+  if (view !== "work" || Number(sel) !== id || !itemById(sel)) { render(); return; }
+  if (err) { note = { level: "red", text: "The pallets could not be read: " + err.message }; render(); return; }
+  if (!opt || !Array.isArray(opt.from) || !Array.isArray(opt.to)) { note = { level: "red", text: "The pallets could not be read. Press Refresh and try again." }; render(); return; }
+  render(); pcStyle(); closePc();
+  const el = document.createElement("div"); el.id = "fbaPc"; el.className = "modal open"; document.body.appendChild(el);
+  const usable = opt.from.map((e, i) => e.count_changed ? -1 : i).filter(i => i >= 0);
+  if (!usable.length) {
+    const blocked = opt.from.filter(e => e.count_changed);
+    pc = { el, item: id, mode: "carton", pallets: pcCartonPallets(opt, id), pick: null, canPick: !saved && !!cfg && !it.closed_short,
+      why: blocked.length ? `The count of Pallet ${[...new Set(blocked.map(e => e.pallet_number))].join(", ")} was changed after these units were deducted, so that deduction can no longer be corrected.`
+        : "No deduction of a confirmed shipment list can be identified for this product's pallets, so there is nothing to correct." };
+  } else pc = { el, item: id, opt, from: opt.from.length === 1 ? usable[0] : null, cases: "", units: "", reason: null, to: null, sending: false, msg: null };
+  const a = document.activeElement; if (a && a !== document.body && a.blur) a.blur();
+  pcDraw();
+}
+async function pcConfirm() {
+  if (!pc || pc.mode === "carton" || pc.sending || busy || printBusy) return;
+  const ev = pcEval(); if (ev.hold) return;
+  const my = sess, me = pc, shipId = Number(detail.shipment.shipment_id), f = ev.f, to = ev.to, rid = crypto.randomUUID();
+  const rec = { requestId: rid, shipmentId: shipId, amazonId: String(detail.shipment.amazon_shipment_id), text: ev.text,
+    params: { p_request_id: rid, p_item_id: me.item, p_movement_id: f.movement_request_id, p_units: ev.N, p_reason: me.reason, p_to_line_id: to ? Number(to.line_id) : null, p_from_version: Number(f.row_version), p_to_version: to ? Number(to.row_version) : null } };
+  me.sending = true; me.msg = null; busy = true; ++gen; pcUpdate(); render();
+  let got = false, done = null;
+  try {
+    got = await pcExclusive(async () => {
+      if (my !== sess) return;
+      pcPending = readPcPending(); if (pcPending) { done = { held: true }; return; }                 // left by another tab or an earlier visit
+      if (!validPcPending(rec)) { done = { bad: "The request could not be prepared. Nothing was sent." }; return; }
+      try { keepPcPending(rec); } catch (e) { done = { bad: "This browser cannot keep a record of the pallet change (its storage is full or switched off), so nothing was sent." }; return; }
+      done = await pcSend(rec);
+    });
+  } catch (e) { done = { open: e }; pcPending = readPcPending(); }
+  if (my !== sess) return;
+  if (!done) done = { bad: got === "unsupported" ? "This browser cannot protect a pallet change against a second tab, so nothing was sent. Use a current version of Chrome or Edge." : "Another tab of this browser is recording a pallet change right now. Nothing was sent from here." };
+  if (pc !== me) { await afterPc(my, shipId); if (my === sess) { busy = false; render(); } return; }      // the popup was taken away meanwhile: show what is on record
+  if (done.res) {
+    closePc(); const read = await afterPc(my, shipId); if (my !== sess) return;
+    busy = false; note = { level: read ? "green" : "amber", title: "PALLET CHANGED", text: pcDoneText(rec, done.res) + (read ? "" : " The shipment could not be read again: press Refresh.") }; render(); return;
+  }
+  if (done.open || done.held) {
+    // not known whether it was recorded: the request stays kept, the note above every screen offers the check
+    closePc(); busy = false;
+    note = done.held ? { level: "red", text: "An earlier pallet change from this computer still has no answer. Nothing was sent. Check it first (above)." }
+      : { level: "red", text: `No answer (${done.open && done.open.message || done.open}). It is not known whether the pallet change was recorded. Press Check pallet change (above): it cannot be recorded twice.` };
+    render(); return;
+  }
+  // refused by the database (nothing was recorded), or not sent at all: the pallets are read again
+  const text = done.refused ? done.refused.message : done.bad;
+  let opt = null; try { opt = await rpc("fba_pallet_change_options_v1", { p_item_id: me.item }); } catch (e) { opt = null; }
+  if (my !== sess) return;
+  if (pc !== me) { busy = false; render(); return; }
+  me.sending = false; busy = false;
+  const usable = opt && Array.isArray(opt.from) && Array.isArray(opt.to) ? opt.from.filter(e => !e.count_changed) : [];
+  if (!usable.length || !pcSame(opt.list_key, (look[me.item] || {}).list_key)) { closePc(); note = { level: "red", title: "NOT CHANGED", text }; busy = true; await afterPc(my, shipId); if (my !== sess) return; busy = false; render(); return; }
+  const key = f.movement_request_id; me.opt = opt; me.from = opt.from.findIndex(x => x.movement_request_id === key && !x.count_changed); if (me.from < 0) { me.from = usable.length === 1 ? opt.from.indexOf(usable[0]) : null; me.cases = ""; me.units = ""; }
+  me.msg = { level: "red", text }; pcDraw(); render();
 }
 
 // ---------------------------------------------------------------- behaviour
@@ -546,6 +844,7 @@ function bind() {
   on("#fbaSave", "click", () => save());
   on("#fbaMore", "click", () => { if (busy || staleDetail) return; saved = null; cfg = newCfg(itemById(sel)); markWork(); render(); });
   on("#fbaPending", "click", () => checkPending());
+  on("#fbaChgPallet", "click", () => openPalletChange());
   on("#fbaCam", "click", () => { const my = sess; ctx.scanCamera(code => { if (my === sess) onScan(code); }); });
   const scan = on("#fbaScan", "keydown", e => { if (e.key === "Enter" || e.key === "Tab") { if (scan.value.trim()) { e.preventDefault(); finishScan(); } } });
   if (scan) scan.addEventListener("input", () => { clearTimeout(scanTimer); scanTimer = setTimeout(() => { if (scan.value.trim().length >= 8) finishScan(); }, 350); });
@@ -610,7 +909,7 @@ function recalc(i, redrawPartial) {
 function scanWaiting() { const el = ctx && ctx.host.querySelector("#fbaScan"); if (!el || !el.value.trim()) return false; finishScan(); return true; }
 function finishScan() { clearTimeout(scanTimer); const el = ctx.host.querySelector("#fbaScan"); if (!el) return; const code = el.value.trim(); el.value = ""; if (code) onScan(code); }
 function onScan(raw) {
-  if (!detail || busy || relabel) return;
+  if (!detail || busy || relabel || pc) return;
   const code = String(raw || "").trim(); if (!code) return;
   choice = null;
   const matches = matchScan(code, itemsOf(), look), shown = code.toUpperCase();
@@ -1219,7 +1518,7 @@ async function closeShort(closed) {
 
 // ---------------------------------------------------------------- entry points for the portal page
 export function open(c) {
-  ctx = c; closeRelabel(); gen++; sess++; view = "list"; ships = null; detail = null; look = {}; sel = null; ver = null; cfg = null; saved = null; note = null; busy = false; printBusy = false; staleDetail = false; choice = null; mix = null; boxSel = null; showBoxes = false;
+  ctx = c; closeRelabel(); closePc(); pcOnOpen(); gen++; sess++; view = "list"; ships = null; detail = null; look = {}; sel = null; ver = null; cfg = null; saved = null; note = null; busy = false; printBusy = false; staleDetail = false; choice = null; mix = null; boxSel = null; showBoxes = false;
   pending = readPending();
   render(); refresh();
   if (boundHost !== ctx.host) { boundHost = ctx.host; ctx.host.addEventListener("click", e => { if (!e.target.closest("input,select,textarea,button,a,label")) focusScan(); }); }
@@ -1227,5 +1526,5 @@ export function open(c) {
 }
 // Leaving the section: refused while a save or a reprint is being settled.
 export function leave() { return !busy; }
-export function close() { closeRelabel(); gen++; sess++; busy = false; printBusy = false; clearTimeout(scanTimer); clearTimeout(mixTimer); clearTimeout(swallowTimer); if (ctx) ctx.host.replaceChildren(); document.getElementById("fbaPrintFrame")?.remove(); ctx = null; detail = null; ships = null; }
-export const _test = { state: () => ({ view, sel, ver, cfg, saved, pending, busy, note, lastPrint, choice, printCount, staleDetail, mix, boxSel, relabel: relabel ? { item: relabel.item, code: relabel.code } : null }), scan: code => onScan(code), evaluate: () => evaluate(itemById(sel)) };
+export function close() { closeRelabel(); closePc(); gen++; sess++; busy = false; printBusy = false; clearTimeout(scanTimer); clearTimeout(mixTimer); clearTimeout(swallowTimer); if (ctx) ctx.host.replaceChildren(); document.getElementById("fbaPrintFrame")?.remove(); ctx = null; detail = null; ships = null; }
+export const _test = { state: () => ({ view, sel, ver, cfg, saved, pending, busy, note, lastPrint, choice, printCount, staleDetail, mix, boxSel, relabel: relabel ? { item: relabel.item, code: relabel.code } : null, pc: pc ? { item: pc.item, mode: pc.mode || "change", from: pc.from, reason: pc.reason, to: pc.to, sending: pc.sending, msg: pc.msg, pick: pc.pick } : null, pcPending: pcPending ? { requestId: pcPending.requestId, params: pcPending.params } : null }), scan: code => onScan(code), evaluate: () => evaluate(itemById(sel)) };

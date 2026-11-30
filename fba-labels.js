@@ -310,17 +310,147 @@
     return { html: html, kind: kind, boxId: id, content: content, belowSpec: below, facts: facts };
   }
 
-  // A unified label, or a refusal when the 2D content barcode does not fit one label.
-  function boxLabel(shipment, box, opts) { return drawBox(shipment, box, opts, 'unified'); }
+  // ---------------------------------------------------------------- upright box label for a box with ONE product
+  // Drawn 4 in wide and 6 in tall, so it prints upright on the Rollo's 4 x 6 in stock (text reads across the 4 in width).
+  // The same information and the same barcode figures as the label above; only the 2D content barcode has fewer
+  // columns (4 instead of 9) and more rows. A box with two or more products keeps the label above, unchanged, and so
+  // does the rare one-product box whose barcodes need more room than the upright label has (see boxLabelSet).
+  var UPRIGHT = Object.freeze({ w: 812, h: 1218, margin: 30, columns: 4, top: 492 });
+  var UY = { notice: 30, head: 52, rule: 96, addr: 102, addrLine: 17, addrEnd: 306, bar: 310, barH: 18, main: 332, mainH: 80, idText: 414, msku: 436, mskuLine: 19, sep: 478, headMore: 36 };
+
+  // "A barcode needs more room than the upright label has": raised by room() only, and marked with NO_ROOM, an object
+  // nothing outside this file can get hold of. Only an error carrying that mark makes the caller use the label above;
+  // any other error, whatever its wording, is a fault and is passed on. Texts never cause it: a text that is too wide
+  // for one line takes two (same font size), and what is under it moves down.
+  var NO_ROOM = {};
+  function room(ok, what) { if (!ok) { var e = new Error('No room on the upright label: ' + what); e.noRoom = NO_ROOM; throw e; } }
+  function fits(s, pt, bold, maxDots) { return widthDots(s, pt, bold) + FIT_ALLOWANCE <= maxDots; }
+
+  function drawUpright(shipment, box) {
+    var o = CONTENT, U = UPRIGHT;
+    if (o.moduleDots / DPI < SPEC.minModuleIn || o.ecLevel < SPEC.minEcLevel || o.rowModules < SPEC.minRowModules) fail('Barcode settings are below Amazon\'s published figures.');
+    if (!shipment || !box) fail('Shipment and box are required.');
+    var id = boxId(shipment.id, box.number);
+    var content = contentString(shipment.id, box.items);
+    if (box.items.length !== 1) fail('The upright label is for a box with one product.');
+    var w = box.weightLb;
+    if (typeof w !== 'number' || !isFinite(w) || w <= 0 || w > LIMIT.weightLb || Math.abs(w * 100 - Math.round(w * 100)) > 1e-6) fail('Box weight must be a number above 0, up to ' + LIMIT.weightLb + ' lb, with at most two decimals.');
+
+    var M = U.margin, R = U.w - M, inner = U.w - 2 * M, it = box.items[0], units = it.qty, dated = hasExp(it);
+    var name = text(shipment.name, LIMIT.name, 'Shipment name'), created = 'Created: ' + text(shipment.created, LIMIT.created, 'Shipment creation time'), fc = text(shipment.fc, LIMIT.fc, 'Destination code');
+    // shipment name and creation time: one line when they fit side by side, otherwise one line each
+    var barLines = widthDots(name, 6, true) + widthDots(created, 6, true) + 30 <= inner - 12 ? 1 : 2;
+    if (!fits(name, 6, true, inner - 12) || !fits(created, 6, true, inner - 12)) fail('Shipment name or creation time is too wide for the upright label.');
+    var from = address(shipment.shipFrom, 'Ship-from address'), to = address(shipment.shipTo, 'Ship-to address');
+    var head = 'Box ' + box.number + ' – ' + String(w) + ' lb';
+    // heading: "FBA" and the box number with its weight on one line when they fit; otherwise the box number and weight go
+    // under "FBA", on as many lines as they need (same font size), and everything from the rule down moves by d0
+    var headLines = widthDots('FBA', 17, true) + 30 + widthDots(head, 15, true) <= inner ? null : wrap(head, 15, true, inner);
+    var d0 = headLines ? UY.headMore * headLines.length : 0;
+    function at(x, y, wd, extra) { return 'position:absolute;left:' + inch(x) + ';top:' + inch(y) + (wd ? ';width:' + inch(wd) : '') + (extra ? ';' + extra : ''); }
+    var facts = { place: {} };
+
+    var cell = it.fnsku + '  ' + it.qty + (dated ? '  EXP ' + expPrinted(it.exp) : '');
+    if (!fits(cell, 6.5, true, inner)) fail('FNSKU line is too wide for the upright label.');
+    // caption: one line when it fits, otherwise two (box and destination; shipment and units)
+    var caption = ['Box ' + box.number, fc, shipment.id, 'Units ' + units];
+    function capW(a) { return a.reduce(function (s, c) { return s + widthDots(c, 8, true) + 20; }, 0); }
+    var capRows = capW(caption) <= inner ? [caption] : [caption.slice(0, 2), caption.slice(2)];
+    if (capRows.some(function (r) { return capW(r) > inner; })) fail('The caption is too wide for the upright label.');
+    var capHtml = capRows.map(function (r) { return '<div style="display:flex;justify-content:space-between">' + r.map(function (c) { return '<span>' + esc(c) + '</span>'; }).join('') + '</div>'; }).join('');
+    var capStyle = 'font-weight:700;font-size:8pt;white-space:nowrap;line-height:' + inch(CAP.line), capH = CAP.line * capRows.length;
+    // MSKU: one line when it fits, otherwise wrapped (as the label above wraps it)
+    var mskuLines = wrap(text(it.msku, LIMIT.msku, 'MSKU'), 6.5, true, inner), qtyLine = 'Qty ' + units + (dated ? '     EXP ' + expPrinted(it.exp) : '');
+    if (!fits(qtyLine, 6.5, true, inner)) fail('Quantity and expiration date are too wide for the upright label.');
+
+    // the second box ID barcode sits right of the addresses; its height depends on the box ID, and a taller one moves
+    // everything under the addresses down by the same amount
+    var second = pdf417(id, { columns: 1, ecLevel: 2, moduleDots: 3, rowModules: 3, label: 'Second barcode of the box ID ' + id });
+    var sideX = snap(R - second.wDots - 6).dots, sideY = snap(UY.addr + d0 + 6).dots, sideQuiet = 2 * second.moduleDots;
+    var down = d0 + Math.max(0, sideY + second.hDots + sideQuiet - (UY.bar + d0));          // from the bar on
+    var down2 = down + UY.barH * (barLines - 1);                                            // from the box ID barcode on
+    var down3 = down2 + UY.mskuLine * (mskuLines.length - 1);                               // from the rule under the MSKU on
+    // the 2D content barcode: the same bar width, row height and error correction as on the label above
+    var two = pdf417(content, { columns: U.columns, ecLevel: o.ecLevel, moduleDots: o.moduleDots, rowModules: o.rowModules, label: '2D box content barcode' });
+    var quiet2 = 2 * o.moduleDots, rowDots = o.rowModules * o.moduleDots;
+    var twoX = snap(Math.round((U.w - two.wDots) / 2)).dots, twoY = snap(U.top + down3).dots;
+    for (var k = 1; k <= 12 && twoY - (UY.sep + down3 + 4) < quiet2; k++) twoY = snap(U.top + down3 + k).dots;
+    var rowsFit = Math.floor((U.h - M - twoY - CAP.gap - capH - CAP.list) / rowDots);
+    room(twoX >= M + quiet2 && twoX + two.wDots + quiet2 <= R, 'width of the 2D content barcode');
+    room(twoY - (UY.sep + down3 + 4) >= quiet2, 'clear space above the 2D content barcode');
+    room(two.rows <= rowsFit, 'the 2D content barcode needs ' + two.rows + ' rows and ' + rowsFit + ' fit');
+    facts.contentModuleIn = two.moduleDots / DPI; facts.contentRowModules = two.rowModules; facts.contentEcLevel = two.ecLevel; facts.contentColumns = two.columns;
+    facts.contentRows = two.rows; facts.contentRowsAvailable = rowsFit; facts.contentWidthIn = two.wDots / DPI; facts.contentHeightIn = two.hDots / DPI;
+    facts.place.twoX = twoX; facts.place.twoY = twoY; facts.place.twoW = two.wDots; facts.place.twoH = two.hDots; facts.place.rowDots = rowDots; facts.place.columns = U.columns;
+
+    var main = code128(id, 3, UY.mainH, 'Box ID barcode ' + id);
+    var mainX = snap(Math.round((U.w - main.wDots) / 2)).dots, mainQuiet = 10 * main.moduleDots;
+    var toY = UY.addr + d0 + UY.addrLine * (shipment.shipFrom.length + 1);
+    if (toY + UY.addrLine * (shipment.shipTo.length + 1) > UY.addrEnd + d0) fail('The addresses are too long for the upright label.');
+    room(mainX >= M + mainQuiet && mainX + main.wDots + mainQuiet <= R, 'width of the box ID barcode with its clear space');
+    var under = mskuLines.map(function (l) { return '<div>' + esc(l) + '</div>'; }).join('') + '<div>' + esc(qtyLine) + '</div>';
+    if (!fits(id, 7.5, false, main.wDots)) fail('Box ID text is too wide for its barcode.');
+    room(sideX >= M + 430 + sideQuiet && sideX + second.wDots <= R && sideY >= UY.rule + d0 + 4 + sideQuiet, 'second box ID barcode');
+    var lh = 'line-height:' + inch(UY.addrLine) + ';font-size:6.5pt;white-space:nowrap', yCap = twoY + two.hDots + CAP.gap;
+    var html = '<div style="' + at(M, UY.notice, inner, 'text-align:center;font-weight:700;font-size:7pt;line-height:' + inch(20)) + '">PLEASE LEAVE THIS LABEL UNCOVERED</div>' +
+      '<div style="' + at(M, UY.head, 0, 'font-weight:700;font-size:17pt;line-height:' + inch(44)) + '">FBA</div>' +
+      (headLines
+        ? '<div style="' + at(M, UY.head + 44, inner, 'text-align:right;font-weight:700;font-size:15pt;white-space:pre;line-height:' + inch(UY.headMore)) + '">' + headLines.map(esc).join('<br>') + '</div>'
+        : '<div style="' + at(M, UY.head, inner, 'text-align:right;font-weight:700;font-size:15pt;white-space:nowrap;line-height:' + inch(44)) + '">' + esc(head) + '</div>') +
+      '<div style="' + at(M, UY.rule + d0, inner, 'border-top:' + inch(4) + ' solid #000000') + '"></div>' +
+      '<div style="' + at(M, UY.addr + d0, 430, lh) + '">SHIP FROM:<br>' + from + '</div>' +
+      '<div style="' + at(M, toY, 430, lh) + '">SHIP TO:<br>' + to + '</div>' +
+      '<div style="position:absolute;left:' + snap(sideX).px + ';top:' + snap(sideY).px + '">' + second.svg + '</div>' +
+      '<div style="' + at(M, UY.bar + down, inner, 'border-top:' + inch(UY.barH * barLines) + ' solid #000000') + '"></div>' +
+      (barLines === 1
+        ? '<div style="' + at(M + 6, UY.bar + down, inner - 12, 'color:#ffffff;font-weight:700;font-size:6pt;white-space:nowrap;line-height:' + inch(UY.barH) + ';display:flex;justify-content:space-between') + '"><span>' + esc(name) + '</span><span>' + esc(created) + '</span></div>'
+        : '<div style="' + at(M + 6, UY.bar + down, inner - 12, 'color:#ffffff;font-weight:700;font-size:6pt;white-space:nowrap;line-height:' + inch(UY.barH)) + '"><div>' + esc(name) + '</div><div style="text-align:right">' + esc(created) + '</div></div>') +
+      '<div style="position:absolute;left:' + snap(mainX).px + ';top:' + inch(UY.main + down2) + '">' + main.svg + '</div>' +
+      '<div style="' + at(mainX, UY.idText + down2, main.wDots, 'text-align:center;font-size:7.5pt;white-space:nowrap;line-height:' + inch(18)) + '">' + id + '</div>' +
+      '<div style="' + at(M, UY.msku + down2, inner, 'text-align:center;font-weight:700;font-size:6.5pt;white-space:pre;line-height:' + inch(UY.mskuLine)) + '">' + under + '</div>' +
+      '<div style="' + at(M, UY.sep + down3, inner, 'border-top:' + inch(4) + ' solid #000000') + '"></div>' +
+      '<div style="position:absolute;left:' + snap(twoX).px + ';top:' + snap(twoY).px + '">' + two.svg + '</div>' +
+      '<div style="' + at(M, yCap, inner, capStyle) + '">' + capHtml + '</div>' +
+      '<div style="' + at(M, yCap + capH, inner, 'font-weight:700;font-size:6.5pt;white-space:pre;line-height:' + inch(CAP.list)) + '">' + esc(cell) + '</div>';
+    facts.boxIdModuleIn = main.moduleDots / DPI; facts.boxIdWidthIn = main.wDots / DPI; facts.sideModuleIn = second.moduleDots / DPI; facts.sideRows = second.rows;
+    facts.place.mainX = mainX; facts.place.mainY = UY.main + down2; facts.place.down = down; facts.place.headLines = headLines ? headLines.length + 1 : 1; facts.place.barLines = barLines; facts.place.mskuLines = mskuLines.length; facts.place.captionLines = capRows.length; facts.place.mainW = main.wDots; facts.place.mainH = main.hDots;
+    facts.place.sideX = sideX; facts.place.sideY = sideY; facts.place.sideW = second.wDots; facts.place.sideLen = second.hDots; facts.place.sideTurned = false;
+
+    html = '<div class="lbl box" data-kind="box" data-label="unified" data-page="up" data-box="' + id + '" style="width:' + inch(U.w) + ';height:' + inch(U.h) + '">' + html + '</div>';
+    return { html: html, kind: 'unified', boxId: id, content: content, belowSpec: false, facts: facts, page: 'up', wDots: U.w, hDots: U.h };
+  }
+  // A label drawn by drawBox, marked with the page it prints on. Its HTML is exactly what drawBox made.
+  function sideways(label) { label.page = 'side'; label.wDots = BOX.w; label.hDots = BOX.h; return label; }
+  function oneProduct(box) { return !!box && Array.isArray(box.items) && box.items.length === 1; }
+
+  // The upright label, or null ONLY when something needs more room than the upright label has (a refusal raised by
+  // room()). Any other error is a fault and is passed on, so the label is refused as any label error is.
+  function upright(shipment, box) {
+    try { return drawUpright(shipment, box); }
+    catch (e) { if (e && e.noRoom === NO_ROOM) return null; throw e; }
+  }
+  // One label for a box: upright for one product; otherwise the unified label above, or a refusal when the 2D
+  // content barcode does not fit one label. (With the measuring option it is always the label above.)
+  // The label above is always made first: invalid input and every refusal are exactly as they were.
+  function boxLabel(shipment, box, opts) {
+    var live = sideways(drawBox(shipment, box, opts, 'unified'));
+    if ((opts && opts.belowSpecForMeasuringOnly === true) || !oneProduct(box)) return live;   // the measuring label is always the label above
+    return upright(shipment, box) || live;
+  }
 
   // The label or labels for one box (approved 11/26): the unified label whenever the complete 2D content
   // barcode fits it; otherwise two labels printed together - the FBA box identification label and one 2D
   // content label holding the complete contents. Contents are never split across barcodes and the barcode
   // figures are never reduced; a box too large even for the content label is refused.
   function boxLabelSet(shipment, box) {
-    try { return [drawBox(shipment, box, null, 'unified')]; }
+    var set = liveSet(shipment, box);                                  // made first: invalid input and refusals exactly as they were
+    if (set.length === 1 && oneProduct(box)) { var up = upright(shipment, box); if (up) return [up]; }
+    return set;
+  }
+  function liveSet(shipment, box) {
+    try { return [sideways(drawBox(shipment, box, null, 'unified'))]; }
     catch (e) { if (!/^Too many products for one box label/.test(e.message)) throw e; }
-    return [drawBox(shipment, box, null, 'id'), drawBox(shipment, box, null, 'content')];
+    return [sideways(drawBox(shipment, box, null, 'id')), sideways(drawBox(shipment, box, null, 'content'))];
   }
 
   // All labels for one print, in box order. No number may appear twice. Numbers need not be consecutive here,
@@ -342,7 +472,7 @@
   function capacity(shipment, sample, opts) {
     var n = 0;
     for (var k = 1; k <= SPEC.maxProducts; k++) {
-      try { boxLabel(shipment, sample(k), opts); n = k; }
+      try { drawBox(shipment, sample(k), opts, 'unified'); n = k; }
       catch (e) { if (/^Too many products/.test(e.message)) break; throw e; }
     }
     return n;
@@ -358,6 +488,6 @@
     return n;
   }
 
-  root.FBALabels = Object.freeze({ DPI: DPI, SPEC: SPEC, BOX: BOX, ITEM: ITEM, CONTENT: CONTENT, LIMIT: LIMIT, inch: inch, snap: snap, boxId: boxId,
+  root.FBALabels = Object.freeze({ DPI: DPI, SPEC: SPEC, BOX: BOX, UPRIGHT: UPRIGHT, ITEM: ITEM, CONTENT: CONTENT, LIMIT: LIMIT, inch: inch, snap: snap, boxId: boxId,
     contentString: contentString, expCode: expCode, expPrinted: expPrinted, itemLabel: itemLabel, boxLabel: boxLabel, boxLabelSet: boxLabelSet, boxLabels: boxLabels, capacity: capacity, contentLabelCapacity: contentLabelCapacity });
 })(typeof window !== 'undefined' ? window : globalThis);
