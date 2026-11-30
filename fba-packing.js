@@ -1,6 +1,7 @@
 // FBA Packing for the warehouse portal (Stages 4a and 4b): choose a shipment, scan and verify a product, print FNSKU labels,
 // confirm the cartons, save the boxes and print their labels, reprint a label; mixed-product boxes, correcting and voiding
-// a box, closing a product as packed short; phone layout.
+// a box, closing a product as packed short; phone layout. Since 11/30: compact product screen, several cartons of one
+// product in one save, relabel popup after an ASIN scan.
 // Packing never changes inventory: this file calls only the fba_* database functions. Labels are drawn by
 // fba-labels.js (kept separate from the packing logic) and need no Amazon request.
 const LIB = [new URL("./bwip-js-min.js", import.meta.url).href, new URL("./fba-labels.js", import.meta.url).href];
@@ -248,7 +249,8 @@ function style() {
 .fbaTable,.fbaTable tbody{display:block;width:100%}.fbaTable thead{display:none}.fbaTable tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 8px;padding:10px;border-bottom:1px solid #d8dee8}
 .fbaTable td,.fbaTable td.num,.fbaTable td.loc,.fbaTable td.act{display:block;width:auto!important;padding:0;border:0;text-align:left}.fbaTable td.img{display:none}.fbaTable td.wide,.fbaTable td.act{grid-column:1/-1}
 .fbaTable td.num[data-l]::before{content:attr(data-l) " ";font-weight:400;color:#53657a;font-size:12px}.fbaTable td.act{display:flex;gap:8px}.fbaTable td.act button{flex:1}.fbaTable td.num input{width:100%!important}
-button.fbaPhoneOnly{display:inline-block}div.fbaPhoneOnly{display:flex}.fbaBoxesCard.closed .fbaBoxesBody{display:none}.fbaBoxes .bx{flex:1 1 100%;justify-content:space-between}.fbaPallet{flex-direction:column;align-items:stretch}}`;
+button.fbaPhoneOnly{display:inline-block}div.fbaPhoneOnly{display:flex}.fbaBoxesCard.closed .fbaBoxesBody{display:none}.fbaBoxes .bx{flex:1 1 100%;justify-content:space-between}.fbaPallet{flex-direction:column;align-items:stretch}}
+.fbaC .card{padding:8px 12px;margin-bottom:8px}#fbaView .fbaC h3{margin:0}.fbaC .fbaBlock{margin:6px 0 0;padding:5px 10px}.fbaC .fbaHead .id{font-size:18px}.fbaC .fbaBig{font-size:17px;padding:10px 18px}.fbaTop{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:8px}.fbaTop .fbaPic img,.fbaTop .fbaPic .fbaNoPic{width:72px;height:72px}.fbaScan.fbaScanSm{font-size:17px!important;padding:6px 10px!important;border-width:2px!important}.fbaCfg{border:1px solid #d8dee8;border-radius:8px;padding:6px 10px 8px;margin-top:6px;display:flex;gap:14px;align-items:flex-start}.fbaCfg .nm{width:74px;flex:none;font-weight:700;padding-top:20px}.fbaCfg .rows{flex:none}.fbaCfg .side{flex:1;min-width:0;padding-top:14px}.fbaCfg .side .sp{flex:1}.fbaR{display:grid;gap:8px;grid-template-columns:repeat(4,130px)}.fbaR+.fbaR{margin-top:5px}.fbaR label,.fbaPart label{margin-bottom:1px;font-size:11px}#fbaView .fbaR input,#fbaView .fbaPart input,#fbaView .fbaPart select{font-size:16px;font-weight:700;padding:4px 8px}#fbaView input.req:placeholder-shown{border:2px solid #8a5a00;background:#fffaf0}.fbaPart{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1}.fbaPart .t{padding-bottom:6px;min-width:130px;white-space:nowrap}.fbaPart .f{width:130px}.fbaPart .f.w{width:268px}.fbaFoot{display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin-top:8px}.fbaFoot b.v{font-size:19px;margin-left:5px}.fbaAdd{font-weight:700;border:1px solid #1769aa!important;color:#0f4f80}.fbaRelabel{max-width:560px;text-align:center;padding:26px 26px 22px;border:4px solid #8a5a00;height:auto!important;max-height:92vh!important;border-radius:12px!important;margin:12px}.fbaRelabel h2{font-size:26px;margin:0 0 10px;color:#5c3c00;letter-spacing:.02em}.fbaRelabel .fn{font:700 44px/1.1 Consolas,monospace;letter-spacing:.06em;border:2px solid #1f2937;border-radius:8px;padding:12px 8px;margin:14px 0 6px}.fbaRelabel .ok{font-size:22px;font-weight:700;padding:14px 60px;margin-top:16px}@media(max-width:900px){.fbaTop{grid-template-columns:1fr}}@media(max-width:700px){.fbaCfg{flex-direction:column;gap:6px}.fbaCfg .nm{padding-top:0;width:auto}.fbaCfg .rows,.fbaCfg .side{width:100%;padding-top:0}.fbaR{grid-template-columns:repeat(3,minmax(0,1fr))}.fbaR+.fbaR{grid-template-columns:repeat(4,minmax(0,1fr))}.fbaPart .t,.fbaPart .f,.fbaPart .f.w{width:100%}.fbaFoot{gap:10px 16px}.fbaRelabel .fn{font-size:32px}}`;
   document.head.appendChild(s);
 }
 const pic = it => /^https:\/\/[^\s"'<>]+$/i.test(String(it.image_url || "")) ? `<img src="${esc(it.image_url)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : `<div class="fbaNoPic">No picture</div>`;
@@ -268,6 +270,7 @@ const scanHtml = label => `<label for="fbaScan" style="font-size:16px">${esc(lab
 
 function render() {
   if (!ctx) return; style();
+  if (relabel && !relabelHere()) closeRelabel();
   reconcileWork();
   const h = ctx.host, typed = h.querySelector("#fbaScan")?.value || "";      // a scan being typed survives a redraw
   if (view === "list") h.innerHTML = listHtml();
@@ -328,25 +331,30 @@ const choiceHtml = () => !choice ? "" : `<div class="card"><b>This barcode fits 
 const pendingHtml = () => !pending ? "" : Array.isArray(pending.confirmed) ? `<div class="fbaBlock fba-amber"><b>Boxes saved, labels not opened yet</b> (shipment ${esc(pending.amazonId)}, Box ${esc(ranges(pending.confirmed.map(Number).filter(Number.isFinite)))}). Nothing else can be saved until their labels were opened. Press Open the labels: nothing is saved twice. <button id="fbaPending" class="primary">Open the labels</button></div>` : `<div class="fbaBlock fba-amber"><b>The last save of boxes on this computer had no answer</b> (shipment ${esc(pending.amazonId)}, ${fmt(pending.cartons.reduce((a, k) => a + Number(k.count), 0))} ${plural(pending.cartons.reduce((a, k) => a + Number(k.count), 0), "box", "boxes")}). It is not known whether the boxes were saved. Nothing else can be saved until this is checked. Press Check last save: it cannot create the boxes twice. <button id="fbaPending" class="primary">Check last save</button></div>`;
 
 function verHtml(it) {
-  if (!ver || ver.state === "none") return block("grey", "NOT VERIFIED YET", "Selecting the product does not verify it. Scan one unit from the pallet.");
+  if (!ver || ver.state === "none") return block("grey", "NOT VERIFIED YET", "Scan one unit from the pallet.");
   if (ver.state === "ok") return block("green", "VERIFIED", `${ver.kind} ${ver.code} matches this product.`);
-  if (ver.state === "asin") return block("green", "VERIFIED", `ASIN ${ver.code} matches this product.`) + block("amber", "RELABEL WITH FNSKU", `This item shows an ASIN barcode. Cover it with the FNSKU label ${it.fnsku} before packing. Print the labels in step 3.`);
-  if (ver.state === "unknown") return block("grey", "COULD NOT BE VERIFIED", `Barcode ${ver.code} is not on file for this product. Check the unit against the picture and title in step 1. If it is the right product, continue: this does not stop you.`);
+  if (ver.state === "asin") return block("amber", "VERIFIED · RELABEL WITH FNSKU", `ASIN ${ver.code} matches this product. Cover it with the FNSKU label ${it.fnsku} before packing.`);
+  if (ver.state === "unknown") return block("grey", "COULD NOT BE VERIFIED", `Barcode ${ver.code} is not on file for this product. Check the unit against the picture and title. If it is the right product, continue: this does not stop you.`);
   return `<div class="fbaBlock fba-red" role="alert"><b>WRONG PRODUCT</b><div>You scanned ${esc(ver.kind)} ${esc(ver.code)}: ${esc(ver.other.title || ver.other.msku)}</div><div>You are packing ${esc(it.title || it.msku)} · FNSKU ${esc(it.fnsku)}</div><div>Scan the correct product to continue. Nothing is saved and no label prints.</div><div class="fbaPhoneOnly fbaRow" style="margin-top:8px"><button id="fbaScanAgain">Scan again</button><button id="fbaBack2">Back to the packing list</button></div></div>`;
 }
 const verified = () => !choice && !!ver && (ver.state === "ok" || ver.state === "asin" || ver.state === "unknown");
 
-// The carton record the popup is filled from: one distinct record fills it; several ask the employee; none leaves blanks.
+// The carton record the screen is filled from: one distinct record fills it; several ask the employee; none leaves blanks.
+// The product screen holds one or more cartons (approved 11/30): the first one is filled from the record and lives in cfg
+// itself; each further one, added by the employee, lives in cfg.extra and starts empty.
+const blankCarton = () => ({ q: "", u: "", n: "", l: "", w: "", h: "", wt: "", pm: "same", pl: "", pw: "", ph: "", pwt: "", nBad: false });
+const cartonsOf = c => [c, ...((c && c.extra) || [])];
+const sfx = i => i ? String(i + 1) : "";                    // element ids: the first carton keeps the plain ids
 function newCfg(it) {
   const pallets = palletsOf(look[it.item_id]), choices = cartonChoices(pallets);
-  const c = { item: it.item_id, choices, chosen: choices.length === 1 ? 0 : null, q: "", u: "", n: "", l: "", w: "", h: "", wt: "", pm: "same", pl: "", pw: "", ph: "", pwt: "", src: "" };
+  const c = { item: it.item_id, choices, chosen: choices.length === 1 ? 0 : null, q: "", u: "", n: "", l: "", w: "", h: "", wt: "", pm: "same", pl: "", pw: "", ph: "", pwt: "", src: "", extra: [] };
   if (choices.length <= 1) fillCfg(c, it);
   return c;
 }
 function fillCfg(c, it) {
   const ch = c.chosen == null ? null : c.choices[c.chosen], p = ch && ch.pallets[0], rem = remainingOf(it);
   c.q = rem ? String(rem) : ""; c.u = ""; c.l = c.w = c.h = c.wt = ""; c.rec = { u: false, dims: false, wt: false }; c.oneForOne = (look[it.item_id] || {}).one_for_one === true;
-  c.pm = "same"; c.pl = c.pw = c.ph = c.pwt = ""; c.nBad = false;
+  c.pm = "same"; c.pl = c.pw = c.ph = c.pwt = ""; c.nBad = false; c.extra = []; c.noNote = false;
   if (p) {
     // Units per carton is filled in only for a listing V3 marked as one-for-one with the warehouse unit. For any other
     // listing (marked "no", or not known) the field stays empty and the employee enters it: nothing is converted or guessed.
@@ -362,18 +370,12 @@ function fillCfg(c, it) {
 const shortDate = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || "")); return m ? `${Number(m[2])}/${Number(m[3])}` : ""; };
 const palletLine = p => `${p.casepack != null ? fmt(p.casepack) + " warehouse units per carton" : "Units per carton not recorded"} · ${p.box_dimensions ? esc(p.box_dimensions) + " in" : "size not recorded"} · ${p.box_weight_lb != null ? Number(p.box_weight_lb) + " lb" : "weight not recorded"}`;
 
-// What the cartons step says and whether saving is held. Reads cfg only.
-function evaluate(it) {
-  const rem = remainingOf(it), c = cfg, pl = plan(c.q, c.u, rem), out = { pl, hold: null, blocks: [], cartons: [] };
-  if (staleDetail) { out.hold = "The shipment could not be read again. Press Refresh first."; return out; }
-  if (it.closed_short) { out.hold = "This product is closed as packed short."; return out; }
-  if (c.chosen == null && c.choices.length > 1) { out.hold = "Choose the cartons in step 5 first."; return out; }
-  if (!rem) { out.hold = "Nothing is left to pack for this product."; return out; }
-  if (!whole(c.u)) { out.hold = "Enter the units per carton in step 5 first."; return out; }
-  if (!whole(c.q)) { out.hold = "Enter the quantity to pack in step 5 first."; return out; }
-  if (c.nBad) { out.hold = "Correct the number of identical boxes in step 5 first."; return out; }
-  if (pl.over) { out.blocks.push({ level: "red", title: "MORE THAN THE SHIPMENT EXPECTS", text: `${fmt(pl.Q)} units entered; ${fmt(rem)} remain for this product. Lower the quantity to pack.` }); out.hold = "Correct the quantity in step 5 first."; }
-  if (pl.total > 1000) { out.blocks.push({ level: "red", title: "TOO MANY BOXES AT ONCE", text: "No more than 1,000 boxes can be saved in one press. Lower the quantity to pack and save the rest afterwards." }); out.hold = "Correct the quantity in step 5 first."; }
+// One carton on its own. `of` is "" for a single carton, " of carton 2" when there are several.
+function evalCarton(c, rem, of) {
+  const pl = plan(c.q, c.u, rem), out = { pl, hold: null, early: false, blocks: [], cartons: [] };
+  if (!whole(c.u)) { out.hold = `Enter the units per carton${of} first.`; out.early = true; return out; }
+  if (!whole(c.q)) { out.hold = `Enter the quantity to pack${of} first.`; out.early = true; return out; }
+  if (c.nBad) { out.hold = `Correct the number of boxes${of} first.`; out.early = true; return out; }
   const dims = [measure(c.l, 999), measure(c.w, 999), measure(c.h, 999)], wt = measure(c.wt, 999), missing = [];
   const needFull = pl.full > 0 || (pl.part > 0 && c.pm === "same");
   if (needFull && dims.some(v => v == null)) missing.push("the carton size (each side up to 999 in, at most two decimals)");
@@ -385,77 +387,126 @@ function evaluate(it) {
     if (pwt == null) missing.push("the weight of the partial carton (up to 999 lb, at most two decimals)");
     if (!pd.some(v => v == null) && pwt != null) out.cartons.push({ kind: "part", count: 1, units: pl.part, dims: pd, wt: pwt });
   }
-  for (const k of out.cartons) { k.check = cartonCheck(k.units, k.wt, k.dims); if (k.check.level === "red") { out.blocks.push(k.check); out.hold = "Correct the carton in step 5 first. There is no override."; } else if (k.check.level === "amber") out.blocks.push(k.check); }
-  if (!out.hold && missing.length) out.hold = "Enter " + missing.join(" and ") + " in step 5 first.";
-  if (!out.hold && !out.blocks.length && out.cartons.length) out.fine = out.cartons.map(k => `${k.dims.join(" × ")} in, ${k.wt} lb`).filter((v, i, a) => a.indexOf(v) === i).join("; ");
+  for (const k of out.cartons) { k.check = cartonCheck(k.units, k.wt, k.dims); if (k.check.level === "red") { out.blocks.push(k.check); out.red = `Correct ${of ? of.slice(4) : "the carton"} first. There is no override.`; } else if (k.check.level === "amber") out.blocks.push(k.check); }
+  if (missing.length) out.hold = "Enter " + missing.join(" and ") + of + " first.";
   return out;
 }
-function figuresHtml(it, ev) {
-  const rem = remainingOf(it), pl = ev.pl;
-  if (!pl.ready) return "";
-  const fig = (k, v, s) => `<div class="fbaFig"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
-  return `<div class="fbaGrid5">${fig("Full cartons", fmt(pl.full), `${fmt(pl.U)} ${plural(pl.U, "unit")} each`)}${fig("Partial carton", pl.part ? "1" : "0", pl.part ? `${fmt(pl.part)} ${plural(pl.part, "unit")}` : "none")}${fig("Total boxes", fmt(pl.total), "box labels to print")}${fig("Units being packed", fmt(pl.Q), `of ${fmt(rem)} remaining`)}${fig("Left after this", fmt(Math.max(0, pl.left)), pl.left <= 0 ? "product complete" : "still to pack")}</div>`;
+// What the cartons say together and whether saving is held. Reads cfg only. `per` holds each carton's own result, `top` the
+// alerts about all of them together, `cartons` the boxes to save in order: carton 1's full boxes, its partial, carton 2's ...
+function evaluate(it) {
+  const rem = remainingOf(it), c = cfg, list = cartonsOf(c), many = list.length > 1;
+  const out = { pl: plan(c.q, c.u, rem), hold: null, blocks: [], top: [], cartons: [], per: [], ready: false, boxes: 0, units: 0 };
+  out.per = list.map((k, i) => evalCarton(k, rem, many ? ` of carton ${i + 1}` : ""));
+  out.ready = out.per.every(p => p.pl.ready);
+  for (const p of out.per) if (p.pl.ready) { out.boxes += p.pl.total; out.units += p.pl.Q; }
+  if (staleDetail) { out.hold = "The shipment could not be read again. Press Refresh first."; return out; }
+  if (it.closed_short) { out.hold = "This product is closed as packed short."; return out; }
+  if (c.chosen == null && c.choices.length > 1) { out.hold = "Choose the cartons first."; return out; }
+  if (!rem) { out.hold = "Nothing is left to pack for this product."; return out; }
+  const early = out.per.find(p => p.early); if (early) { out.hold = early.hold; return out; }
+  if (out.units > rem) { out.top.push({ level: "red", title: "MORE THAN THE SHIPMENT EXPECTS", text: many ? `${fmt(out.units)} units entered in ${fmt(list.length)} cartons; ${fmt(rem)} remain for this product. Lower a quantity.` : `${fmt(out.units)} units entered; ${fmt(rem)} remain for this product. Lower the quantity to pack.` }); out.hold = "Correct the quantity first."; }
+  if (out.boxes > 1000) { out.top.push({ level: "red", title: "TOO MANY BOXES AT ONCE", text: "No more than 1,000 boxes can be saved in one press. Lower the quantity to pack and save the rest afterwards." }); out.hold = "Correct the quantity first."; }
+  const red = out.per.find(p => p.red); if (red) out.hold = red.red;
+  if (!out.hold) { const miss = out.per.find(p => p.hold); if (miss) out.hold = miss.hold; }
+  out.blocks = out.top.concat(...out.per.map(p => p.blocks));
+  for (const p of out.per) out.cartons.push(...p.cartons);
+  return out;
+}
+const lineOf = p => !p.pl.ready ? "" : `${fmt(p.pl.total)} ${plural(p.pl.total, "box", "boxes")}${p.pl.part ? ` (${fmt(p.pl.full)} full, 1 partial)` : ""} · ${fmt(p.pl.Q)} ${plural(p.pl.Q, "unit")}`;
+function sumHtml(it, ev) {
+  const v = x => `<b class="v">${ev.ready ? fmt(x) : "–"}</b>`;
+  return `<span>Total boxes${v(ev.boxes)}</span><span>Total units${v(ev.units)}</span><span>Remaining after this${v(Math.max(0, remainingOf(it) - ev.units))}</span>`;
 }
 function checksHtml(ev) { return ev.blocks.map(b => block(b.level, b.title, b.text)).join("") + (ev.fine ? `<div class="fbaBlock fba-green" style="font-weight:400">Within Amazon's limits: ${esc(ev.fine)}.</div>` : ""); }
+const blocksHtml = list => list.map(b => block(b.level, b.title, b.text)).join("");
 function saveHtml(it, ev) {
-  const pl = ev.pl, n = pl.ready ? pl.total : 0, label = `Save &amp; Print ${n ? fmt(n) + " " : ""}Box ${plural(n || 2, "Label")}`;
+  const n = ev.ready ? ev.boxes : 0, label = `Save &amp; Print ${n ? fmt(n) + " " : ""}Box ${plural(n || 2, "Label")}`;
   let hold = ev.hold;
-  if (!hold && ver && ver.state === "wrong") hold = "Scan the correct product in step 2 first.";
-  if (!hold && choice) hold = "Choose which listing the scanned barcode belongs to (step 2) first.";
-  if (!hold && !verified()) hold = "Scan the product in step 2 first.";
+  if (!hold && ver && ver.state === "wrong") hold = "Scan the correct product first.";
+  if (!hold && choice) hold = "Choose which listing the scanned barcode belongs to first.";
+  if (!hold && !verified()) hold = "Scan the product first.";
   if (!hold && pending) hold = "Check the last save first (above).";
-  const info = !hold && n ? `<div><b>${fmt(n)} box ${plural(n, "label")}</b> · Box ${esc(ranges(nextNumbers(liveBoxes(), n)))} · ${fmt(pl.Q)} ${plural(pl.Q, "unit")} · Rollo, 4 × 6 in</div>` : "";
-  return `${info}<div class="fbaRow" style="margin-top:8px"><button id="fbaSave" class="primary fbaBig" ${hold || busy ? "disabled" : ""}>${busy ? "Saving…" : label}</button><span class="${hold ? "warn" : "muted"}">${esc(hold || `One press saves ${n === 1 ? "the box" : "all " + fmt(n) + " boxes"} and opens the Rollo print window once, with every label in it.`)}</span></div>`;
+  return `<div class="fbaRow" style="margin-top:8px"><button id="fbaSave" class="primary fbaBig" ${hold || busy ? "disabled" : ""}>${busy ? "Saving…" : label}</button>${hold ? `<span class="warn">${esc(hold)}</span>` : n ? `<span class="muted" style="font-size:13px">Box ${esc(ranges(nextNumbers(liveBoxes(), n)))}</span>` : ""}</div>`;
 }
-function partialHtml(ev) {
-  const pl = ev.pl, c = cfg; if (!pl.ready || !pl.part) return "";
-  return `<div class="card" style="margin-top:10px;background:#f5f7fa"><b>Partial carton · ${fmt(pl.part)} ${plural(pl.part, "unit")}</b><div class="fbaGrid" style="margin-top:8px">
-    <div><label for="fbaPm">Box used</label><select id="fbaPm"><option value="same"${c.pm === "same" ? " selected" : ""}>Same carton${measure(c.l, 999) && measure(c.w, 999) && measure(c.h, 999) ? `: ${esc(c.l)} × ${esc(c.w)} × ${esc(c.h)} in` : ""}</option><option value="diff"${c.pm === "diff" ? " selected" : ""}>A different box: enter its size</option></select></div>
-    <div><label for="fbaPwt">Weight (lb)</label><input id="fbaPwt" class="big" inputmode="decimal" value="${esc(c.pwt)}"><div class="fbaHint">${c.pwt ? "Entered by the employee." : "Not recorded. Weigh this box and enter it."}</div></div></div>
-    ${c.pm === "diff" ? `<div class="fbaGrid" style="margin-top:8px"><div><label for="fbaPl">Length (in)</label><input id="fbaPl" class="big" inputmode="decimal" value="${esc(c.pl)}"></div><div><label for="fbaPw">Width (in)</label><input id="fbaPw" class="big" inputmode="decimal" value="${esc(c.pw)}"></div><div><label for="fbaPh">Height (in)</label><input id="fbaPh" class="big" inputmode="decimal" value="${esc(c.ph)}"></div></div>` : ""}</div>`;
+function partialHtml(c, i, p) {
+  const pl = p.pl, s = sfx(i); if (!pl.ready || !pl.part) return "";
+  const inp = (id, key, label) => `<div class="f"><label for="${id}${s}">${label}</label><input id="${id}${s}" class="req" placeholder=" " inputmode="decimal" value="${esc(c[key])}"></div>`;
+  return `<div class="fbaPart"><b class="t">Partial carton · ${fmt(pl.part)} ${plural(pl.part, "unit")}</b>
+    <div class="f w"><label for="fbaPm${s}">Box used</label><select id="fbaPm${s}"><option value="same"${c.pm === "same" ? " selected" : ""}>Same carton${measure(c.l, 999) && measure(c.w, 999) && measure(c.h, 999) ? `: ${esc(c.l)} × ${esc(c.w)} × ${esc(c.h)} in` : ""}</option><option value="diff"${c.pm === "diff" ? " selected" : ""}>A different box: enter its size</option></select></div>
+    ${c.pm === "diff" ? inp("fbaPl", "pl", "Length (in)") + inp("fbaPw", "pw", "Width (in)") + inp("fbaPh", "ph", "Height (in)") : ""}${inp("fbaPwt", "pwt", "Weight (lb)")}</div>`;
+}
+// The note of the first carton when its units per carton could not be taken from the record. Nothing is estimated.
+const recNote = c => c.noNote ? "" : !c.oneForOne ? block("grey", "UNITS PER CARTON NOT CALCULATED", "This listing is not one-for-one with the warehouse unit. Enter the sellable units in each carton.") : !c.rec.u ? block("grey", "UNITS PER CARTON NOT RECORDED", "Count one carton and enter the number. Nothing is estimated for you.") : "";
+function cartonHtml(c, i, many, p) {
+  const s = sfx(i), inp = (id, key, mode, label) => `<div><label for="${id}${s}">${label}</label><input id="${id}${s}" class="req" placeholder=" " data-ci="${i}" data-ck="${key}" inputmode="${mode}" value="${esc(c[key])}"></div>`;
+  return `<div class="fbaCfg" data-cfg="${i}">${many ? `<div class="nm">Carton ${i + 1}</div>` : ""}<div class="rows">
+      <div class="fbaR">${inp("fbaN", "n", "numeric", "Boxes")}${inp("fbaU", "u", "numeric", "Units per carton")}${inp("fbaQ", "q", "numeric", "Quantity to pack")}</div>
+      <div class="fbaR">${inp("fbaL", "l", "decimal", "Length (in)")}${inp("fbaW", "w", "decimal", "Width (in)")}${inp("fbaH", "h", "decimal", "Height (in)")}${inp("fbaWt", "wt", "decimal", "Weight (lb)")}</div>
+      <div id="fbaPartial${s}">${partialHtml(c, i, p)}</div></div>
+    <div class="side">${many ? `<div class="fbaRow"><span id="fbaLine${s}">${lineOf(p)}</span><span class="sp"></span><button data-rmcarton="${i}">Remove</button></div>` : ""}${i === 0 ? recNote(c) : ""}<div id="fbaCk${s}">${blocksHtml(p.blocks)}</div></div></div>`;
 }
 function cartonsHtml(it) {
   const c = cfg;
-  if (it.closed_short && !saved) return `<div class="card fbaStep"><div class="n">5</div><div class="b"><h3>Closed as packed short</h3><p>${fmt(it.packed_units)} of ${fmt(it.expected_units)} units were packed. Nothing more is packed for this product.</p><button id="fbaReopen">Reopen this product</button></div></div>`;
+  if (it.closed_short && !saved) return `<div class="card"><h3>Closed as packed short</h3><p style="margin:6px 0">${fmt(it.packed_units)} of ${fmt(it.expected_units)} units were packed. Nothing more is packed for this product.</p><button id="fbaReopen">Reopen this product</button></div>`;
   if (saved) {
     const s = saved, lines = s.cartons.map(k => `<div>${k.kind === "full" ? `${fmt(k.count)} identical ${plural(Number(k.count), "carton")} · ${fmt(k.units)} ${plural(Number(k.units), "unit")} each` : `1 partial carton · ${fmt(k.units)} ${plural(Number(k.units), "unit")}`} · ${esc(k.dims.map(Number).join(" × "))} in · ${esc(Number(k.wt))} lb</div>`).join("");
-    return `<div class="card fbaStep"><div class="n">5</div><div class="b"><h3>Cartons saved</h3>${lines}</div></div>
-      <div class="card fbaStep"><div class="n">6</div><div class="b"><h3>Box labels</h3><div class="fbaBlock fba-green">${fmt(s.numbers.length)} ${plural(s.numbers.length, "box", "boxes")} saved · Box ${esc(ranges(s.numbers))} · ${fmt(s.units)} ${plural(s.units, "unit")}</div>
-      <div id="fbaPrintMsg">${s.printed ? `The print window was opened for ${fmt(s.printed)} box ${plural(s.printed, "label")}. Collect ${plural(s.printed, "it", "them")} at the Rollo and check that ${s.printed === 1 ? "it" : "all " + fmt(s.printed)} came out. If one is missing or damaged, reprint it below.` : block("red", "", s.printError || "The labels could not be opened. Use Reprint below.")}</div>
-      ${s.partial ? block("amber", "", s.partial) : ""}${warnOf(s) ? block("red", "", warnOf(s)) : ""}${remainingOf(it) && !staleDetail && !it.closed_short ? `<div class="fbaRow" style="margin-top:8px"><button id="fbaMore" class="primary">Pack more of this product</button><span class="muted">${fmt(remainingOf(it))} still to pack.</span></div>` : ""}</div></div>`;
+    return `<div class="card"><h3>Cartons saved</h3>${lines}<div class="fbaBlock fba-green">${fmt(s.numbers.length)} ${plural(s.numbers.length, "box", "boxes")} saved · Box ${esc(ranges(s.numbers))} · ${fmt(s.units)} ${plural(s.units, "unit")}</div>
+      <div id="fbaPrintMsg" style="margin-top:6px">${s.printed ? `The print window was opened for ${fmt(s.printed)} box ${plural(s.printed, "label")}. Collect ${plural(s.printed, "it", "them")} at the Rollo and check that ${s.printed === 1 ? "it" : "all " + fmt(s.printed)} came out. If one is missing or damaged, reprint it below.` : block("red", "", s.printError || "The labels could not be opened. Use Reprint below.")}</div>
+      ${s.partial ? block("amber", "", s.partial) : ""}${warnOf(s) ? block("red", "", warnOf(s)) : ""}${remainingOf(it) && !staleDetail && !it.closed_short ? `<div class="fbaRow" style="margin-top:8px"><button id="fbaMore" class="primary">Pack more of this product</button><span class="muted">${fmt(remainingOf(it))} still to pack.</span></div>` : ""}</div>`;
   }
+  const ev = evaluate(it);
   if (c.chosen == null && c.choices.length > 1) {
-    return `<div class="card fbaStep"><div class="n">5</div><div class="b"><h3>Which cartons are you packing?</h3><p>This product is on pallets with different cartons. Choose the ones in front of you. Nothing is calculated until you choose.</p>
-      ${c.choices.map((ch, i) => `<div class="fbaPallet"><div style="flex:1">${ch.pallets.map(p => `<div><b>${esc(p.location || "Unassigned")}</b> Pallet ${esc(p.pallet_number)}</div>`).join("")}<div class="muted">${palletLine(ch.pallets[0])}</div></div><button class="primary" data-carton="${i}">I am packing these</button></div>`).join("")}</div></div>
-      <div class="card fbaStep"><div class="n">6</div><div class="b"><h3>Save and print the box labels</h3><div id="fbaSaveBox">${saveHtml(it, evaluate(it))}</div></div></div>`;
+    return `<div class="card"><h3>Which cartons are you packing?</h3><p style="margin:6px 0">This product is on pallets with different cartons. Choose the ones in front of you.</p>
+      ${c.choices.map((ch, i) => `<div class="fbaPallet"><div style="flex:1">${ch.pallets.map(p => `<div><b>${esc(p.location || "Unassigned")}</b> Pallet ${esc(p.pallet_number)}</div>`).join("")}<div class="muted">${palletLine(ch.pallets[0])}</div></div><button class="primary" data-carton="${i}">I am packing these</button></div>`).join("")}
+      <div id="fbaSaveBox">${saveHtml(it, ev)}</div></div>`;
   }
-  const ev = evaluate(it), hint = (ok, yes) => ok ? yes : "Not recorded";
-  return `<div class="card fbaStep"><div class="n">5</div><div class="b"><div class="fbaRow"><h3 style="flex:1">Confirm the cartons</h3><span class="muted">${esc(c.src)}</span>${c.choices.length > 1 ? `<button id="fbaRechoose">Other cartons</button>` : ""}</div>
-      ${!c.oneForOne ? block("grey", "UNITS PER CARTON NOT CALCULATED", "This listing is not one-for-one with the warehouse unit. Enter the sellable units in each carton.") : !c.rec.u ? block("grey", "UNITS PER CARTON NOT RECORDED", "Count one carton and enter the number. Nothing is estimated for you.") : `<p class="muted" style="margin:0 0 8px">Filled in automatically from the remaining quantity and the warehouse carton record. Change any of the first three and the rest recalculates.</p>`}
-      <div class="fbaGrid"><div><label for="fbaQ">Quantity to pack</label><input id="fbaQ" class="big" inputmode="numeric" value="${esc(c.q)}"><div class="fbaHint">Remaining in shipment: ${fmt(remainingOf(it))}</div></div>
-        <div><label for="fbaU">Units per carton</label><input id="fbaU" class="big" inputmode="numeric" value="${esc(c.u)}"><div class="fbaHint">${!c.oneForOne ? "Not calculated: enter it" : hint(c.rec.u, "From the warehouse carton record")}</div></div>
-        <div><label for="fbaN">Identical boxes</label><input id="fbaN" class="big" inputmode="numeric" value="${esc(c.n)}"><div class="fbaHint">Each gets its own box number</div></div></div>
-      <div id="fbaFigures">${figuresHtml(it, ev)}</div>
-      <div class="fbaGrid4"><div><label for="fbaL">Length (in)</label><input id="fbaL" class="big" inputmode="decimal" value="${esc(c.l)}"><div class="fbaHint">${hint(c.rec.dims, "From the warehouse carton record")}</div></div><div><label for="fbaW">Width (in)</label><input id="fbaW" class="big" inputmode="decimal" value="${esc(c.w)}"></div><div><label for="fbaH">Height (in)</label><input id="fbaH" class="big" inputmode="decimal" value="${esc(c.h)}"></div>
-        <div><label for="fbaWt">Carton weight (lb)</label><input id="fbaWt" class="big" inputmode="decimal" value="${esc(c.wt)}"><div class="fbaHint">${hint(c.rec.wt, "From the warehouse carton record")}</div></div></div>
-      <div id="fbaPartial">${partialHtml(ev)}</div><div id="fbaChecks">${checksHtml(ev)}</div></div></div>
-    <div class="card fbaStep"><div class="n">6</div><div class="b"><h3>Save and print the box labels</h3><div id="fbaSaveBox">${saveHtml(it, ev)}</div></div></div>`;
+  const list = cartonsOf(c), many = list.length > 1;
+  return `<div class="card"><div class="fbaRow"><h3 style="flex:1">Cartons</h3><span class="muted">${esc(c.src)}</span>${c.choices.length > 1 ? `<button id="fbaRechoose">Other cartons</button>` : ""}</div>
+      ${list.map((k, i) => cartonHtml(k, i, many, ev.per[i])).join("")}
+      <div id="fbaChecks">${blocksHtml(ev.top)}</div>
+      <div class="fbaFoot"><button id="fbaAddCarton" class="fbaAdd">+ Add carton</button><span class="fbaFoot" id="fbaSum" style="margin-top:0">${sumHtml(it, ev)}</span></div>
+      <div id="fbaSaveBox">${saveHtml(it, ev)}</div></div>`;
 }
 function workHtml() {
   const it = itemById(sel), rem = remainingOf(it), mine = boxesOfItem(it.item_id).sort((a, b) => a.box_number - b.box_number);
   const wrong = ver && ver.state === "wrong";
-  return `${headHtml("ship", "Back to the packing list")}<div id="fbaNote">${noteHtml()}</div>${warnLeftHtml()}${pendingHtml()}
-    <div class="card fbaStep"><div class="n">1</div><div class="b"><h3>Product selected</h3><div class="fbaProd"><div class="fbaPic">${pic(it)}</div><div style="flex:1"><b style="font-size:17px">${esc(it.title || it.msku)}</b><div class="displaySub" style="font-size:13px">MSKU ${esc(it.msku)} · FNSKU ${esc(it.fnsku)}</div><div style="margin-top:4px">${locText(it)}</div>
-      <div style="margin-top:6px;font-size:16px">Expected <b>${fmt(it.expected_units)}</b> · Packed <b>${fmt(it.packed_units)}</b> · Remaining <b>${fmt(rem)}</b>${it.expiration_date ? ` · Expires <b>${esc(String(it.expiration_date).slice(0, 10))}</b>` : ""}</div></div></div></div></div>
-    <div class="card fbaStep"><div class="n">2</div><div class="b"><h3>Scan the physical product</h3>${scanHtml(saved || !rem ? "Scan the next product to continue" : "Scan the product barcode here")}<div id="fbaVer">${saved && ver && ver.state !== "wrong" && ver.state !== "none" ? `<p class="muted">${ver.state === "unknown" ? "This product could not be verified by its barcode." : `This product was verified by ${esc(ver.kind)} ${esc(ver.code)}.`}</p>` : verHtml(it)}</div></div></div>${choiceHtml()}
-    <div class="card fbaStep"><div class="n">3</div><div class="b"><h3>FNSKU item labels <span class="muted">if the units need them</span></h3><div class="fbaRow"><label for="fbaItemQty" style="margin:0">Labels to print</label><input id="fbaItemQty" class="big" inputmode="numeric" style="width:120px" value="${esc(itemQty != null ? itemQty : (rem || ""))}"><span class="muted">Remaining: ${fmt(rem)}</span><button id="fbaItemPrint" class="primary" ${wrong ? "disabled" : ""}>Print FNSKU Labels</button></div>
-      <div class="fbaHint">FNSKU ${esc(it.fnsku)} · Zebra GX420D. Works at any time, with or without boxes.</div><div id="fbaItemMsg">${itemMsg}</div></div></div>
-    <div class="card fbaStep"><div class="n">4</div><div class="b"><h3 style="margin:4px 0 0">Label and pack the units into the cartons</h3></div></div>
+  return `<div class="fbaC">${headHtml("ship", "Back to the packing list")}<div id="fbaNote">${noteHtml()}</div>${warnLeftHtml()}${pendingHtml()}
+    <div class="fbaTop"><div class="card"><div class="fbaProd"><div class="fbaPic">${pic(it)}</div><div style="flex:1;min-width:0"><b style="font-size:16px;line-height:1.2">${esc(it.title || it.msku)}</b><div class="displaySub" style="font-size:12px">MSKU ${esc(it.msku)} · FNSKU ${esc(it.fnsku)}</div><div style="margin-top:4px">${locText(it)}</div>
+        <div style="margin-top:4px;font-size:15px">Expected <b>${fmt(it.expected_units)}</b> · Packed <b>${fmt(it.packed_units)}</b> · Remaining <b>${fmt(rem)}</b>${it.expiration_date ? ` · Expires <b>${esc(String(it.expiration_date).slice(0, 10))}</b>` : ""}</div></div></div></div>
+      <div class="card"><div class="fbaRow"><input id="fbaScan" class="fbaScan fbaScanSm" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1" placeholder="${saved || !rem ? "Scan the next product" : "Scan product barcode"}" aria-label="${saved || !rem ? "Scan the next product" : "Scan product barcode"}"><button id="fbaCam" type="button">Use camera</button></div>
+        <div id="fbaVer">${saved && ver && ver.state !== "wrong" && ver.state !== "none" ? `<div class="muted" style="margin-top:6px">${ver.state === "unknown" ? "This product could not be verified by its barcode." : `This product was verified by ${esc(ver.kind)} ${esc(ver.code)}.`}</div>` : verHtml(it)}</div>
+        <div class="fbaRow" style="margin-top:6px"><label for="fbaItemQty" style="margin:0;font-size:14px;color:inherit">FNSKU labels</label><input id="fbaItemQty" inputmode="numeric" style="width:90px;font-size:16px;font-weight:700;padding:5px 8px" value="${esc(itemQty != null ? itemQty : (rem || ""))}"><button id="fbaItemPrint" class="primary" ${wrong ? "disabled" : ""}>Print FNSKU Labels</button></div><div id="fbaItemMsg">${itemMsg}</div></div></div>${choiceHtml()}
     ${cartonsHtml(it)}
-    <div class="card"><div class="fbaRow"><h3 style="flex:1">Boxes of this product</h3>${mine.length > 1 ? `<button id="fbaAll" ${wrong ? "disabled" : ""}>Reprint all ${fmt(mine.length)}</button>` : ""}</div>
-      ${mine.length ? `<div class="fbaBoxes">${mine.map(b => `<div class="bx"><b>Box ${esc(b.box_number)}</b>${b.label_stale ? `<span class="warn">label out of date</span>` : ""}<button data-reprint="${esc(b.box_number)}" data-to="${esc(b.box_number)}" ${wrong ? "disabled" : ""}>Reprint</button><button data-more="${esc(b.box_number)}" data-to="${esc(b.box_number)}" ${wrong ? "disabled" : ""}>More</button></div>`).join("")}</div>` : `<p class="muted">None yet. Each saved box appears here with its own Reprint button.</p>`}</div>
-    ${rem && !it.closed_short ? `<div class="card"><b>${fmt(rem)} ${plural(rem, "unit")} of this product ${rem === 1 ? "is" : "are"} still expected</b><p class="muted">If there is no more of it to pack, close the product. No reason is asked.</p><button id="fbaShort" ${wrong ? "disabled" : ""}>Close as packed short</button></div>` : ""}
-    ${saved ? `<div class="card fbaStep"><div class="n">7</div><div class="b"><h3 style="margin:4px 0 0">Move the boxes onto the pallet</h3><p class="muted">Then scan the next product in step 2. It opens directly; there is no need to go back to the list.</p></div></div>` : ""}`;
+    <div class="card"><div class="fbaRow"><b>Boxes of this product</b>${mine.length ? `<div class="fbaBoxes">${mine.map(b => `<div class="bx"><b>Box ${esc(b.box_number)}</b>${b.label_stale ? `<span class="warn">label out of date</span>` : ""}<button data-reprint="${esc(b.box_number)}" data-to="${esc(b.box_number)}" ${wrong ? "disabled" : ""}>Reprint</button><button data-more="${esc(b.box_number)}" data-to="${esc(b.box_number)}" ${wrong ? "disabled" : ""}>More</button></div>`).join("")}</div>${mine.length > 1 ? `<button id="fbaAll" ${wrong ? "disabled" : ""}>Reprint all ${fmt(mine.length)}</button>` : ""}` : `<span class="muted">None yet</span>`}
+      <span class="sp"></span>${rem && !it.closed_short ? `<button id="fbaShort" ${wrong ? "disabled" : ""}>Close as packed short</button>` : ""}</div></div></div>`;
+}
+
+// ---------------------------------------------------------------- relabel popup (approved 11/30)
+// A matching ASIN barcode was scanned: the unit must be relabelled with its FNSKU. The popup stays until OK is really
+// clicked or tapped. A scanner types like a keyboard, so no key closes it and every keystroke is swallowed while it is open.
+let relabel = null, relabelBound = false;
+function relabelKeys(e) {
+  if (!relabel) return;
+  // every key, also function keys and Ctrl / Alt / Meta combinations (a scanner can be set to send them): nothing reaches
+  // the page, and the browser's own action is cancelled wherever the browser lets a page cancel it
+  e.preventDefault(); e.stopImmediatePropagation();
+}
+function closeRelabel() { if (relabel) relabel.el.remove(); relabel = null; document.getElementById("fbaRelabel")?.remove(); }
+// The popup belongs to the screen it was opened on: that product's screen, or that mixed box. render() closes it as soon
+// as that screen is no longer the one shown, whatever caused the change (Back, Refresh, a save settled in another tab, ...).
+const relabelHere = () => !!relabel && !!detail && (relabel.where === "mixed" ? view === "mixed" && !!mix && mix === relabel.mix : view === "work" && Number(sel) === relabel.item && !!itemById(sel));
+function showRelabel(it, code) {
+  closeRelabel(); style();
+  const el = document.createElement("div"); el.id = "fbaRelabel"; el.className = "modal open";
+  el.innerHTML = `<div class="modalbox fbaRelabel" role="alertdialog" aria-modal="true" aria-label="Relabel this product"><h2>RELABEL THIS PRODUCT</h2>
+    <div style="font-size:17px">You scanned an <b>ASIN</b> barcode (${esc(code)}). It is the right product, but Amazon needs the FNSKU label on every unit.</div>
+    <div style="font-size:15px;margin-top:12px;font-weight:700">Cover the ASIN barcode with this FNSKU label:</div><div class="fn">${esc(it.fnsku)}</div><div class="muted" style="font-size:13px">${esc(it.title || it.msku)}</div>
+    <button type="button" id="fbaRelabelOk" class="primary ok" tabindex="-1">OK</button><div class="muted" style="margin-top:8px">Click or tap OK to continue. A scan does not close this message.</div></div>`;
+  document.body.appendChild(el); relabel = { el, item: Number(it.item_id), code: String(code), where: view === "mixed" ? "mixed" : "work", mix: view === "mixed" ? mix : null };
+  // only a real click or tap: a click made by a key (Enter, Space) or by a program carries no pointer press
+  el.querySelector("#fbaRelabelOk").addEventListener("click", e => { if (!e.isTrusted || e.detail === 0) return; if (relabel && relabel.el === el) { closeRelabel(); focusScan(); } });
+  if (!relabelBound) { relabelBound = true; for (const t of ["keydown", "keypress", "keyup", "beforeinput", "paste"]) window.addEventListener(t, relabelKeys, true); }
+  const a = document.activeElement; if (a && a !== document.body && a.blur) a.blur();
 }
 
 // ---------------------------------------------------------------- behaviour
@@ -483,7 +534,7 @@ function bind() {
   h.querySelectorAll("[data-choice]").forEach(b => b.addEventListener("click", () => { if (busy || !choice) return; const m = choice.matches[Number(b.dataset.choice)], code = choice.code; choice = null;
     if (view === "mixed") { mixAdd(m.item, m.kind, code); return; }
     // the listing already on screen keeps the figures typed for it; it is now verified
-    if (view === "work" && Number(m.item.item_id) === Number(sel) && !saved) { ver = { state: m.kind === "ASIN" ? "asin" : "ok", kind: m.kind, code }; render(); return; }
+    if (view === "work" && Number(m.item.item_id) === Number(sel) && !saved) { ver = { state: m.kind === "ASIN" ? "asin" : "ok", kind: m.kind, code }; if (m.kind === "ASIN") showRelabel(m.item, code); render(); return; }
     openItem(m.item.item_id, { kind: m.kind, code }); }));
   h.querySelectorAll("[data-reprint]").forEach(b => b.addEventListener("click", () => reprintRange(Number(b.dataset.reprint), Number(b.dataset.to))));
   h.querySelectorAll("[data-carton]").forEach(b => b.addEventListener("click", () => { cfg.chosen = Number(b.dataset.carton); fillCfg(cfg, itemById(sel)); render(); }));
@@ -498,35 +549,60 @@ function bind() {
   on("#fbaCam", "click", () => { const my = sess; ctx.scanCamera(code => { if (my === sess) onScan(code); }); });
   const scan = on("#fbaScan", "keydown", e => { if (e.key === "Enter" || e.key === "Tab") { if (scan.value.trim()) { e.preventDefault(); finishScan(); } } });
   if (scan) scan.addEventListener("input", () => { clearTimeout(scanTimer); scanTimer = setTimeout(() => { if (scan.value.trim().length >= 8) finishScan(); }, 350); });
-  for (const [id, key] of [["#fbaQ", "q"], ["#fbaU", "u"], ["#fbaN", "n"], ["#fbaL", "l"], ["#fbaW", "w"], ["#fbaH", "h"], ["#fbaWt", "wt"]]) on(id, "input", e => cartonInput(key, e.target.value));
-  bindPartial();
+  if (view === "work" && cfg && !saved) bindCartons();
 }
-function bindPartial() {
-  on("#fbaPm", "change", e => { if (busy) return; cfg.pm = e.target.value; cfg.pwt = ""; recalc(true); });
-  for (const [id, key] of [["#fbaPwt", "pwt"], ["#fbaPl", "pl"], ["#fbaPw", "pw"], ["#fbaPh", "ph"]]) on(id, "input", e => { if (busy) return; cfg[key] = e.target.value;
-    if (key !== "pwt" && cfg.pwt) { cfg.pwt = ""; const el = ctx.host.querySelector("#fbaPwt"); if (el) el.value = ""; }     // a different box: weigh it again
-    recalc(false); });
+function bindCartons() {
+  const h = ctx.host;
+  h.querySelectorAll("[data-ck]").forEach(el => el.addEventListener("input", () => cartonInput(Number(el.dataset.ci), el.dataset.ck, el.value)));
+  cartonsOf(cfg || {}).forEach((k, i) => bindPartial(i));
+  on("#fbaAddCarton", "click", () => {
+    if (busy || saved || !cfg) return;
+    if (scanWaiting()) return;
+    // a new carton starts with what is not yet allocated; everything else is entered by the employee
+    const it = itemById(sel), used = cartonsOf(cfg).reduce((a, k) => a + (whole(k.q) || 0), 0), left = remainingOf(it) - used, k = blankCarton();
+    k.q = left > 0 ? String(left) : ""; cfg.extra.push(k); render();      // the cursor goes back to the scan field, as after any drawing
+  });
+  h.querySelectorAll("[data-rmcarton]").forEach(b => b.addEventListener("click", () => {
+    if (busy || !cfg) return; const i = Number(b.dataset.rmcarton);
+    if (cartonsOf(cfg).length < 2) return;
+    // the first carton lives in cfg itself: removing it moves the next one into its place. That one was entered by hand, so no pallet record is named for it any more.
+    if (i === 0) { Object.assign(cfg, cfg.extra.shift()); cfg.rec = { u: false, dims: false, wt: false }; cfg.noNote = true; cfg.src = ""; } else cfg.extra.splice(i - 1, 1);
+    render();
+  }));
 }
-// Quantity to pack, units per carton and identical boxes work together (approved): a change to the first two
-// recalculates the boxes; a direct change to the number of identical boxes removes the partial carton.
-function cartonInput(key, value) {
-  const it = itemById(sel), h = ctx.host, before = plan(cfg.q, cfg.u, remainingOf(it));
-  if (busy) return;
-  cfg[key] = value;
-  if (key === "n") { const N = whole(value), U = whole(cfg.u); cfg.nBad = !(N && U); if (N && U) { cfg.q = String(N * U); h.querySelector("#fbaQ").value = cfg.q; } }
-  else if (key === "q" || key === "u") { const pl = plan(cfg.q, cfg.u, remainingOf(it)); cfg.n = pl.ready ? String(pl.full) : ""; cfg.nBad = false; h.querySelector("#fbaN").value = cfg.n; }
-  const after = plan(cfg.q, cfg.u, remainingOf(it)), partOf = x => x.ready ? x.part : 0;
+function bindPartial(i) {
+  const s = sfx(i), c = cartonsOf(cfg || {})[i]; if (!c) return;
+  on("#fbaPm" + s, "change", e => { if (busy) return; c.pm = e.target.value; c.pwt = ""; recalc(i, true); });
+  for (const [id, key] of [["#fbaPwt", "pwt"], ["#fbaPl", "pl"], ["#fbaPw", "pw"], ["#fbaPh", "ph"]]) on(id + s, "input", e => { if (busy) return; c[key] = e.target.value;
+    if (key !== "pwt" && c.pwt) { c.pwt = ""; const el = ctx.host.querySelector("#fbaPwt" + s); if (el) el.value = ""; }     // a different box: weigh it again
+    recalc(i, false); });
+}
+// Boxes, units per carton and quantity to pack of one carton work together (approved): a change to the quantity or the
+// units per carton recalculates the boxes; a direct change to the number of boxes removes the partial carton.
+function cartonInput(i, key, value) {
+  const it = itemById(sel), h = ctx.host, c = cartonsOf(cfg || {})[i], s = sfx(i);
+  if (busy || !c || !it) return;
+  const rem = remainingOf(it), before = plan(c.q, c.u, rem);
+  c[key] = value;
+  if (key === "n") { const N = whole(value), U = whole(c.u); c.nBad = !(N && U); if (N && U) { c.q = String(N * U); h.querySelector("#fbaQ" + s).value = c.q; } }
+  else if (key === "q" || key === "u") { const pl = plan(c.q, c.u, rem); c.n = pl.ready ? String(pl.full) : ""; c.nBad = false; h.querySelector("#fbaN" + s).value = c.n; }
+  const after = plan(c.q, c.u, rem), partOf = x => x.ready ? x.part : 0;
   // a different partial carton is a different box: its weight is entered again
-  if (partOf(before) !== partOf(after) || ((key === "l" || key === "w" || key === "h") && cfg.pm === "same")) cfg.pwt = "";
-  recalc(partOf(before) !== partOf(after) || (key === "l" || key === "w" || key === "h"));
+  if (partOf(before) !== partOf(after) || ((key === "l" || key === "w" || key === "h") && c.pm === "same")) c.pwt = "";
+  recalc(i, partOf(before) !== partOf(after) || (key === "l" || key === "w" || key === "h"));
 }
-function recalc(redrawPartial) {
+// Redraws what follows from the figures, never the fields being typed in. `i` is the carton that changed.
+function recalc(i, redrawPartial) {
   const it = itemById(sel), h = ctx.host, ev = evaluate(it), set = (id, html) => { const el = h.querySelector(id); if (el) el.innerHTML = html; };
-  set("#fbaFigures", figuresHtml(it, ev));
-  const p = h.querySelector("#fbaPartial");
-  if (p && (redrawPartial || !p.innerHTML)) { p.innerHTML = partialHtml(ev); bindPartial(); }
-  else if (p) { const b = p.querySelector("b"); if (b && ev.pl.ready && ev.pl.part) b.textContent = `Partial carton · ${fmt(ev.pl.part)} ${plural(ev.pl.part, "unit")}`; }
-  set("#fbaChecks", checksHtml(ev));
+  cartonsOf(cfg).forEach((c, k) => {
+    const s = sfx(k), p = ev.per[k], line = h.querySelector("#fbaLine" + s); if (line) line.textContent = lineOf(p);
+    set("#fbaCk" + s, blocksHtml(p.blocks));
+    if (k !== i) return;
+    const part = h.querySelector("#fbaPartial" + s);
+    if (part && (redrawPartial || !part.innerHTML)) { part.innerHTML = partialHtml(c, k, p); bindPartial(k); }
+    else if (part) { const b = part.querySelector("b"); if (b && p.pl.ready && p.pl.part) b.textContent = `Partial carton · ${fmt(p.pl.part)} ${plural(p.pl.part, "unit")}`; }
+  });
+  set("#fbaChecks", blocksHtml(ev.top)); set("#fbaSum", sumHtml(it, ev));
   set("#fbaSaveBox", saveHtml(it, ev)); on("#fbaSave", "click", () => save());
 }
 // True when a scan was waiting in the field: it has now been processed and the pressed action is NOT carried out, so the
@@ -534,7 +610,7 @@ function recalc(redrawPartial) {
 function scanWaiting() { const el = ctx && ctx.host.querySelector("#fbaScan"); if (!el || !el.value.trim()) return false; finishScan(); return true; }
 function finishScan() { clearTimeout(scanTimer); const el = ctx.host.querySelector("#fbaScan"); if (!el) return; const code = el.value.trim(); el.value = ""; if (code) onScan(code); }
 function onScan(raw) {
-  if (!detail || busy) return;
+  if (!detail || busy || relabel) return;
   const code = String(raw || "").trim(); if (!code) return;
   choice = null;
   const matches = matchScan(code, itemsOf(), look), shown = code.toUpperCase();
@@ -549,7 +625,7 @@ function onScan(raw) {
   if (view === "work") {
     const it = itemById(sel), me = matches.find(m => Number(m.item.item_id) === Number(sel));
     if (me && matches.length > 1) { choice = { code: shown, matches }; note = null; render(); return; }
-    if (me) { ver = { state: me.kind === "ASIN" ? "asin" : "ok", kind: me.kind, code: shown }; note = null; render(); return; }
+    if (me) { ver = { state: me.kind === "ASIN" ? "asin" : "ok", kind: me.kind, code: shown }; note = null; if (me.kind === "ASIN") showRelabel(it, shown); render(); return; }
     // boxes just saved, or nothing left: the next product's barcode opens that product directly
     if (matches.length && (saved || !remainingOf(it) || it.closed_short)) { openMatches(matches, shown); return; }
     if (matches.length) { ver = { state: "wrong", kind: matches[0].kind, code: shown, other: matches[0].item }; render(); return; }
@@ -567,7 +643,7 @@ function openItem(id, scan) {
   const it = itemById(id); if (!it || busy) return;
   sel = it.item_id; view = "work"; saved = null; note = null; choice = null; itemMsg = ""; itemQty = null;
   ver = scan ? { state: scan.kind === "ASIN" ? "asin" : "ok", kind: scan.kind, code: scan.code } : { state: "none" };
-  cfg = newCfg(it); warnLeft = null; markWork(); render(); window.scrollTo(0, 0);
+  cfg = newCfg(it); warnLeft = null; markWork(); if (scan && scan.kind === "ASIN") showRelabel(it, scan.code); render(); window.scrollTo(0, 0);
 }
 function openShip() { view = "ship"; sel = null; ver = null; cfg = null; saved = null; note = null; choice = null; mix = null; boxSel = null; render(); refresh(); }
 async function openShipment(id) {
@@ -760,6 +836,7 @@ async function send(req, my) {
 }
 async function checkPending() {
   if (busy || printBusy) return;
+  if (scanWaiting()) return;
   const my = sess; busy = true; note = null; ++gen;
   // the labels of the checked save are opened from the packing list, never under another product's screen
   if (view !== "list" && view !== "ship") { view = "ship"; sel = null; ver = null; cfg = null; saved = null; choice = null; mix = null; boxSel = null; }
@@ -789,6 +866,7 @@ function openMixed() {
 // A product enters a mixed box only through a scan that fits it, so every row is verified.
 function mixAdd(item, kind, code) {
   const name = item.title || item.msku;
+  if (kind === "ASIN") showRelabel(item, code);          // every matching ASIN scan, also one that is then not added
   if (item.closed_short) { mixWrong("NOT ADDED", `${name} was closed as packed short. It was not added to the box.`); return; }
   if (!remainingOf(item)) { mixWrong("NOT ADDED", `Nothing is left to pack for ${name}. It was not added to the box.`); return; }
   if (mix.rows.some(r => Number(r.id) === Number(item.item_id))) { note = { level: "grey", text: `${name} is already in this box. Change its units in its row.` }; render(); return; }
@@ -1141,7 +1219,7 @@ async function closeShort(closed) {
 
 // ---------------------------------------------------------------- entry points for the portal page
 export function open(c) {
-  ctx = c; gen++; sess++; view = "list"; ships = null; detail = null; look = {}; sel = null; ver = null; cfg = null; saved = null; note = null; busy = false; printBusy = false; staleDetail = false; choice = null; mix = null; boxSel = null; showBoxes = false;
+  ctx = c; closeRelabel(); gen++; sess++; view = "list"; ships = null; detail = null; look = {}; sel = null; ver = null; cfg = null; saved = null; note = null; busy = false; printBusy = false; staleDetail = false; choice = null; mix = null; boxSel = null; showBoxes = false;
   pending = readPending();
   render(); refresh();
   if (boundHost !== ctx.host) { boundHost = ctx.host; ctx.host.addEventListener("click", e => { if (!e.target.closest("input,select,textarea,button,a,label")) focusScan(); }); }
@@ -1149,5 +1227,5 @@ export function open(c) {
 }
 // Leaving the section: refused while a save or a reprint is being settled.
 export function leave() { return !busy; }
-export function close() { gen++; sess++; busy = false; printBusy = false; clearTimeout(scanTimer); clearTimeout(mixTimer); clearTimeout(swallowTimer); if (ctx) ctx.host.replaceChildren(); document.getElementById("fbaPrintFrame")?.remove(); ctx = null; detail = null; ships = null; }
-export const _test = { state: () => ({ view, sel, ver, cfg, saved, pending, busy, note, lastPrint, choice, printCount, staleDetail, mix, boxSel }), evaluate: () => evaluate(itemById(sel)) };
+export function close() { closeRelabel(); gen++; sess++; busy = false; printBusy = false; clearTimeout(scanTimer); clearTimeout(mixTimer); clearTimeout(swallowTimer); if (ctx) ctx.host.replaceChildren(); document.getElementById("fbaPrintFrame")?.remove(); ctx = null; detail = null; ships = null; }
+export const _test = { state: () => ({ view, sel, ver, cfg, saved, pending, busy, note, lastPrint, choice, printCount, staleDetail, mix, boxSel, relabel: relabel ? { item: relabel.item, code: relabel.code } : null }), scan: code => onScan(code), evaluate: () => evaluate(itemById(sel)) };

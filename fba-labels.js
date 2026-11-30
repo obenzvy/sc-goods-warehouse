@@ -15,6 +15,7 @@
   var BELOW_SPEC = Object.freeze({ moduleDots: 4, columns: 12, rowModules: 3, ecLevel: 6, top: 351 });
   var LIMIT = Object.freeze({ qty: 99999, weightLb: 999, msku: 40, mskuLines: 3, name: 40, created: 32, fc: 12, addrLines: 5, condition: 24, expFrom: 2020, expTo: 2099 });
   var FONT = 'Arial, Helvetica, sans-serif';
+  var ITEM_DOWN = 24;                                   // item label: content this many dots below its first position (0.12 in)
   var FIT_ALLOWANCE = 4;                                // dots kept spare in every measured text fit, for ink beyond the measured width
 
   function inch(dots) { return (dots / DPI).toFixed(5) + 'in'; }
@@ -170,14 +171,17 @@
     var title = titleLines(it.title, 7, inner);
     var bc = code128(it.fnsku, 2, 96, 'FNSKU barcode ' + it.fnsku);
     var left = snap(Math.round((ITEM.w - bc.wDots) / 2)).dots, quiet = 10 * bc.moduleDots;
+    // Approved 11/30 after the warehouse print test: everything sits ITEM_DOWN dots lower; sizes are unchanged.
+    var down = ITEM_DOWN, top = ITEM.margin + down;
+    if (186 + down + 21 > ITEM.h - ITEM.margin || top + bc.hDots > 114 + down) fail('The item label content does not fit the label at its lowered position.');
     if (left < quiet || left + bc.wDots + quiet > ITEM.w) fail('FNSKU barcode does not fit the item label with its clear space.');
     var html = '<div class="lbl item" data-kind="item" style="width:' + inch(ITEM.w) + ';height:' + inch(ITEM.h) + '">' +
-      '<div style="position:absolute;left:' + snap(left).px + ';top:' + inch(ITEM.margin) + '">' + bc.svg + '</div>' +
-      '<div style="position:absolute;left:0;width:100%;top:' + inch(114) + ';text-align:center;font-size:9pt;line-height:' + inch(26) + '">' + esc(it.fnsku) + '</div>' +
-      '<div style="position:absolute;left:' + inch(ITEM.margin) + ';width:' + inch(inner) + ';top:' + inch(142) + ';font-size:7pt;white-space:nowrap;line-height:' + inch(21) + '">' + title.map(esc).join('<br>') + '</div>' +
-      '<div style="position:absolute;left:' + inch(ITEM.margin) + ';top:' + inch(186) + ';font-size:7pt;line-height:' + inch(21) + ';white-space:nowrap">' + esc(condition) + '</div>' +
+      '<div style="position:absolute;left:' + snap(left).px + ';top:' + inch(top) + '">' + bc.svg + '</div>' +
+      '<div style="position:absolute;left:0;width:100%;top:' + inch(114 + down) + ';text-align:center;font-size:9pt;line-height:' + inch(26) + '">' + esc(it.fnsku) + '</div>' +
+      '<div style="position:absolute;left:' + inch(ITEM.margin) + ';width:' + inch(inner) + ';top:' + inch(142 + down) + ';font-size:7pt;white-space:nowrap;line-height:' + inch(21) + '">' + title.map(esc).join('<br>') + '</div>' +
+      '<div style="position:absolute;left:' + inch(ITEM.margin) + ';top:' + inch(186 + down) + ';font-size:7pt;line-height:' + inch(21) + ';white-space:nowrap">' + esc(condition) + '</div>' +
       '</div>';
-    return { html: html, facts: { code128ModuleIn: bc.moduleDots / DPI } };
+    return { html: html, facts: { code128ModuleIn: bc.moduleDots / DPI, topDots: top, downDots: down } };
   }
 
   // ---------------------------------------------------------------- unified box label (Rollo)
