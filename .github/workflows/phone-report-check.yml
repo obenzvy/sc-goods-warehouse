@@ -1,0 +1,54 @@
+# Daily check that the phone report is still being uploaded. NOT DEPLOYED. Rollout: copy to .github/workflows/ in the
+# repository that hosts the phone sign-in page, and add three repository secrets (Settings > Secrets and variables > Actions):
+#   SCG_SUPABASE_URL       https://<project>.supabase.co
+#   SCG_SUPABASE_ANON_KEY  the project's public anon key (the same one the phone page uses)
+#   SCG_PHONE_CHECK_KEY    the check key made at rollout (see server/sql/phone_access_up.sql, end of file)
+# It makes exactly one request (rpc/phone_report_timestamp) and prints nothing but the timestamp. It fails (red run, email to
+# the repository owner) when no timestamp can be read. An old timestamp passes: it only proves the chain still works.
+name: Phone report check
+
+on:
+  schedule:
+    - cron: '17 15 * * *'   # daily 15:17 UTC (07:17 / 08:17 Pacific)
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: phone-report-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read the latest report time
+        env:
+          SB_URL: ${{ secrets.SCG_SUPABASE_URL }}
+          SB_ANON: ${{ secrets.SCG_SUPABASE_ANON_KEY }}
+          CHECK_KEY: ${{ secrets.SCG_PHONE_CHECK_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request
+          ts = None
+          try:
+              base = os.environ.get('SB_URL', '').rstrip('/')
+              anon = os.environ.get('SB_ANON', '')
+              key = os.environ.get('CHECK_KEY', '')
+              if base and anon and key:
+                  req = urllib.request.Request(base + '/rest/v1/rpc/phone_report_timestamp', method='POST',
+                                               data=json.dumps({'p_key': key}).encode('utf-8'),
+                                               headers={'apikey': anon, 'Authorization': 'Bearer ' + anon,
+                                                        'Content-Type': 'application/json', 'Accept': 'application/json'})
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      body = json.loads(r.read().decode('utf-8'))
+                  v = body.get('generated_at') if isinstance(body, dict) else None
+                  if isinstance(v, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z', v):
+                      ts = v
+          except Exception:
+              ts = None
+          if ts is None:
+              sys.exit(1)
+          print(ts)
+          PY
