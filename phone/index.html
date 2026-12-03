@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RSSoIVyxpGt7hazlwzDDJiB0xzwjVRet6mSsB6mK/Zk=' blob:; style-src 'unsafe-inline'; connect-src https://szgmxhfnajerpoxqutbk.supabase.co; img-src data: https://m.media-amazon.com; media-src blob: mediastream:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>SC Goods V3</title>
+<style>:root{--bg:#f5f7fa;--surface:#fff;--text:#101828;--muted:#667085;--line:#d0d5dd;--brand:#175cd3;--good:#067647;--goodbg:#ecfdf3;--bad:#b42318;--badbg:#fef3f2;--warn:#93370d;--warnbg:#fffaeb}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--text);background:var(--bg);font-size:15px;line-height:1.35;-webkit-text-size-adjust:100%}
+button{font:inherit;color:inherit;cursor:pointer}
+input,select{font:inherit;color:inherit}
+.app{height:100vh;height:100dvh;display:flex;flex-direction:column;max-width:640px;margin:0 auto;background:var(--bg)}
+.top{background:var(--surface);border-bottom:1px solid var(--line);padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top));display:flex;align-items:center;gap:10px;min-height:52px}
+.top h2{font-size:17px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.back{border:0;background:transparent;color:var(--brand);font-weight:650;padding:6px 4px}
+.out{border:0;background:transparent;color:var(--muted);font-size:13px;padding:6px 0}
+.fresh{background:#eef4ff;color:#1849a9;font-size:12.5px;padding:6px 14px;border-bottom:1px solid #d1e0ff;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.fresh.old{background:var(--warnbg);color:var(--warn);border-color:#fedf89}
+.fresh button{border:0;background:transparent;color:inherit;font-weight:650;text-decoration:underline;padding:0;font-size:12.5px;flex:none}
+.body{flex:1;overflow-y:auto;padding:12px 14px 18px;-webkit-overflow-scrolling:touch}
+.tabs{display:flex;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabs button{flex:1;border:0;background:transparent;padding:10px 0 12px;font-size:12.5px;color:var(--muted);font-weight:600}
+.tabs button.on{color:var(--brand);box-shadow:inset 0 2px 0 var(--brand)}
+.app.locked #body,.app.locked #tabs,.app.locked #fresh,.app.locked #back,.app.locked #signout{display:none!important}
+.app:not(.locked) #gate{display:none!important}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.card h3{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:650;text-transform:uppercase;letter-spacing:.03em}
+.btn{display:block;width:100%;border:1px solid var(--brand);background:var(--brand);color:#fff;border-radius:10px;padding:12px;font-weight:650;font-size:15px}
+.btn.ghost{background:var(--surface);color:var(--brand)}
+.btn:disabled{opacity:.6}
+.field{display:block;margin-bottom:10px}
+.field span{display:block;font-size:12.5px;color:var(--muted);margin-bottom:3px}
+.field input{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;font-size:16px;background:#fff}
+.row{display:flex;gap:10px}
+.row>*{flex:1;min-width:0}
+.muted{color:var(--muted)}.small{font-size:12.5px}.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.list{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:10px}
+.item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-top:1px solid #eaecf0;background:transparent;padding:11px 12px}
+.item:first-child{border-top:0}
+.chunk{contain:layout paint style;content-visibility:auto}
+.chunk+.chunk{border-top:1px solid #eaecf0}
+.item .grow{flex:1;min-width:0}
+.item .why{display:block;white-space:normal;margin-top:2px}
+.item .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.item .right{flex:none;max-width:44%;text-align:right;font-size:12.5px;overflow-wrap:anywhere}
+.chev{color:#98a2b3;font-size:18px}
+.thumb{width:40px;height:40px;border-radius:8px;background:#eaecf0;flex:none;display:flex;align-items:center;justify-content:center;color:#98a2b3;font-size:13px;font-weight:700;overflow:hidden}
+.thumb img{width:100%;height:100%;object-fit:contain;background:#fff}
+.chip{display:inline-block;border-radius:999px;padding:4px 10px;font-size:13px;font-weight:650;border:1px solid transparent;margin:0 4px 4px 0}
+.chip.good{background:var(--goodbg);color:var(--good);border-color:#abefc6}
+.chip.bad{background:var(--badbg);color:var(--bad);border-color:#fecdca}
+.chip.grey{background:#f2f4f7;color:#344054;border-color:var(--line)}
+.pills{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px;padding-bottom:2px}
+.pills button{flex:none;border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600;color:#344054}
+.pills button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-width:0}
+.kpi span{display:block;font-size:12px;color:var(--muted)}
+.kpi b{font-size:19px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.kpi i{display:block;font-style:normal;font-size:11.5px;color:var(--muted)}
+.big{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.big div{border-radius:10px;padding:10px 12px;background:var(--goodbg);min-width:0}
+.big div.neg{background:var(--badbg)}
+.big span{display:block;font-size:12px;color:var(--muted)}
+.big b{font-size:24px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.facts{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;font-size:13px}
+.facts>div{min-width:0;overflow-wrap:anywhere}
+.facts>div.wide{grid-column:span 2}
+.facts span{display:block;color:var(--muted);font-size:11.5px}
+.facts i{display:block;font-style:normal;color:var(--muted);font-size:11px}
+.offer{display:flex;align-items:center;gap:8px;width:100%;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:10px 12px;margin-bottom:6px;text-align:left}
+.offer.on{border-color:var(--brand);box-shadow:0 0 0 2px #d1e0ff}
+.offer b{font-size:17px;font-variant-numeric:tabular-nums;min-width:68px}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid #f2f4f7;font-size:14px}
+.kv>:first-child{flex:0 0 auto;max-width:45%;overflow-wrap:anywhere}
+.kv>:last-child{flex:1 1 0;min-width:0;text-align:right;overflow-wrap:anywhere}
+.kv:last-child{border-bottom:0}
+.tbl{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tbl table{border-collapse:collapse;width:100%;font-size:13px}
+.tbl th{text-align:left;color:var(--muted);font-weight:600;font-size:11.5px;padding:4px 6px;border-bottom:1px solid #e4e7ec;white-space:nowrap}
+.tbl td{padding:5px 6px;border-bottom:1px solid #f2f4f7;white-space:nowrap}
+.tbl .num{text-align:right;font-variant-numeric:tabular-nums}
+.kv em{font-style:normal;font-size:11.5px;color:var(--muted);margin-left:4px}
+.note{font-size:12.5px;color:var(--muted);margin:6px 2px;overflow-wrap:anywhere}
+.err{color:var(--bad)}
+.warnt{color:var(--warn)}
+.cam{background:#101828;border-radius:14px;height:330px;position:relative;display:flex;align-items:center;justify-content:center;margin-bottom:12px;overflow:hidden}
+.cam video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
+.cam .box{width:240px;max-width:80%;height:120px;border:3px solid #fff;border-radius:12px;position:relative;z-index:1}
+.cam .box:after{content:"";position:absolute;left:8px;right:8px;top:50%;height:2px;background:#f04438}
+.cam p{position:absolute;bottom:10px;left:0;right:0;text-align:center;color:#d0d5dd;font-size:12.5px;margin:0;z-index:1}
+.spin{margin:60px auto 14px;width:34px;height:34px;border:4px solid #d1e0ff;border-top-color:var(--brand);border-radius:50%;animation:s 0.8s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+.tag{font-size:11px;font-weight:700;border-radius:5px;padding:1px 6px;background:#eef4ff;color:#1849a9;flex:none}
+.tag.wait{background:var(--warnbg);color:var(--warn)}
+.search{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px;margin-bottom:10px;background:#fff}
+.sortrow{display:flex;gap:8px;align-items:center;margin:-4px 0 10px;font-size:12.5px;color:var(--muted)}
+.sortrow select{flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:#fff;font-size:13px}
+.sortrow button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 10px;font-size:13px}
+.links a{color:var(--brand);font-weight:650}
+.app.frozen #tabs,.app.frozen #back,.app.frozen #signout,.app.frozen #fresh{display:none!important}
+</style>
+</head>
+<body>
+<div class="app locked" id="app">
+ <div class="top"><button class="back" id="back" type="button" hidden>&lsaquo; Back</button><h2 id="title">SC Goods V3</h2><button class="out" id="signout" type="button" hidden>Sign out</button></div>
+ <div class="fresh" id="fresh" hidden></div>
+ <div class="body" id="gate">
+  <form class="card" id="signin" method="post" style="margin-top:40px">
+   <h3>Owner sign-in</h3>
+   <label class="field"><span>Email</span><input id="email" type="email" autocomplete="username" autocapitalize="none" required></label>
+   <label class="field"><span>Password</span><input id="password" type="password" autocomplete="current-password" required></label>
+   <button class="btn" id="signinBtn" type="submit">Sign in</button>
+   <p class="note err" id="signinMsg" role="status"></p>
+   <p class="note">The same Owner account you use in V3 and the warehouse page. Any other account is turned away by the server, not by this screen. The password is used for this sign-in only.</p>
+  </form>
+  <div class="card" id="wait" hidden style="margin-top:40px"><p id="waitMsg" style="margin:0"></p>
+   <button class="btn ghost" id="waitRetry" type="button" style="margin-top:10px" hidden>Try again</button>
+   <button class="btn ghost" id="waitOut" type="button" style="margin-top:10px" hidden>Sign out</button></div>
+ </div>
+ <div class="body" id="body"></div>
+ <div class="tabs" id="tabs" hidden><button type="button" data-go="home">Home</button><button type="button" data-go="scan">Scanner</button><button type="button" data-go="reports">Reports</button><button type="button" data-go="history">History</button></div>
+</div>
+<script>(function(){
+'use strict';
+// V3 phone page: PUBLIC sign-in shell. It holds no business logic, no figures and no scanner code. After the Owner signs in
+// (password grant, then get_my_role must answer "owner"), it downloads the private program bundle from the private storage
+// bucket with the Owner token, checks that its SHA-256 equals the one built into this page, and only then runs it.
+// Session rule = the desktop's (warehouse-client.js): tokens in memory and in this tab's sessionStorage only (kept across a true
+// reload, removed when the tab is opened anew); the role is never stored, it is asked again at every renewal; the password is
+// never kept. Nothing is ever put in a URL. A definite refusal ends the session and reloads the page, which drops every figure
+// held in memory.
+var CFG={"origin":"https://szgmxhfnajerpoxqutbk.supabase.co","apiKey":"sb_publishable_VAfTygDeLYFs5GPautNYzw_wawiklS4","bundleSha256":"c154b7f972d16ff55cf4417e5b9c4abc3735f8cfc5e8f55fa36d46b7013720b1","build":"c154b7f972d1"};
+if(!CFG||!CFG.origin||!CFG.apiKey||!/^[0-9a-f]{64}$/.test(String(CFG.bundleSha256||'')))return;
+var SESSION_KEY='scg.phone.session.v1',NOTE_KEY='scg.phone.note',RENEW_MARGIN=120,RETRY_MS=[15000,30000,60000,120000,300000];
+var $=function(id){return document.getElementById(id)};
+var session=null,verifiedUntil=0,epoch=0,refreshing=null,renewTimer=null,retries=0,started=false,starting=false,ending=false;
+function store(){try{return window.sessionStorage||null}catch(e){return null}}
+function saveSession(){var st=store();if(!st)return;try{if(session)st.setItem(SESSION_KEY,JSON.stringify({access_token:session.access_token,refresh_token:session.refresh_token,expires_at:session.expires_at}));else st.removeItem(SESSION_KEY)}catch(e){}}
+// Refresh tokens rotate, so a sign-in belongs to one tab: only a true reload keeps it (as on the desktop).
+function reloaded(){try{return performance.getEntriesByType('navigation')[0].type==='reload'}catch(e){return false}}
+if(!reloaded()){var st0=store();if(st0)try{st0.removeItem(SESSION_KEY)}catch(e){}}
+function timedFetch(url,opts,ms){
+  var ctl=new AbortController(),t=setTimeout(function(){ctl.abort()},ms||15000);
+  var o=Object.assign({cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:ctl.signal},opts||{});
+  return fetch(url,o).then(function(res){return res.arrayBuffer().then(function(buf){clearTimeout(t);return {status:res.status,buf:buf}})},function(e){clearTimeout(t);throw netError(e)});
+}
+function netError(e){var x=new Error(e&&e.name==='AbortError'?'The server did not answer in time.':'No connection to the server. Check the internet connection of the phone.');x.network=true;return x}
+function jsonOf(r){try{return JSON.parse(new TextDecoder().decode(r.buf))}catch(e){return null}}
+function withExpiry(s){if(!s||typeof s!=='object')return null;var at=Number(s.expires_at);if(!(at>0)&&Number(s.expires_in)>0)at=Date.now()/1000+Number(s.expires_in);return at>0?Object.assign({},s,{expires_at:at}):Object.assign({},s,{expires_at:null})}
+function stopTimer(){if(renewTimer){clearTimeout(renewTimer);renewTimer=null}}
+function forget(){epoch++;session=null;verifiedUntil=0;refreshing=null;retries=0;stopTimer();saveSession()}
+function dueSoon(m){return !!session&&!!session.expires_at&&Date.now()/1000>session.expires_at-m}
+function active(){return !!session&&Date.now()/1000<verifiedUntil}
+function schedule(ms){stopTimer();if(session)renewTimer=setTimeout(function(){renewTimer=null;renew(false).catch(function(){})},ms)}
+function scheduleNext(){if(session)schedule(Math.max(15000,(session.expires_at-RENEW_MARGIN)*1000-Date.now()))}
+function retryLater(){schedule(RETRY_MS[Math.min(retries,RETRY_MS.length-1)]);retries++}
+// A refresh token the sign-in service has definitely refused (not a network failure, a timeout, 429 or a server error).
+function refused(status,body){var code=String(body&&(body.error_code||body.code||body.error)||''),text=String(body&&(body.msg||body.message||body.error_description)||'');return (status===400||status===401||status===403)&&(/refresh_token|session_not_found|session_expired|invalid_grant|user_not_found|user_banned/i.test(code)||/invalid refresh token/i.test(text))}
+function finalError(msg){var x=new Error(msg);x.final=true;x.auth=true;return x}
+// ---- screens of the shell ----
+function lockApp(on){$('app').classList.toggle('locked',!!on)}
+function showSignIn(msg){lockApp(true);$('signin').hidden=false;$('wait').hidden=true;$('signinMsg').textContent=msg||'';$('title').textContent='SC Goods V3'}
+var retryFn=null,outAsk='',unsavedFn=null;
+function showWait(msg,retry){lockApp(true);$('signin').hidden=true;$('wait').hidden=false;$('waitMsg').textContent=outAsk||msg;retryFn=retry||null;$('waitRetry').hidden=!retry;$('waitOut').hidden=!session}
+// Ends the Owner session. Once the program has run, the page is reloaded so that nothing it held in memory survives.
+function endSession(msg){
+  if(ending)return;
+  if(started||starting)closeLatch();
+  forget();
+  if(started||starting){ending=true;var st=store();if(st&&msg)try{st.setItem(NOTE_KEY,msg)}catch(e){}location.reload();return}
+  showSignIn(msg);
+}
+// ---- Owner role and renewal ----
+function checkRole(mine){
+  if(closing)return Promise.reject(finalError('Signing out.'));
+  return timedFetch(CFG.origin+'/rest/v1/rpc/get_my_role',{method:'POST',headers:{apikey:CFG.apiKey,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:'{}'}).then(function(r){
+    if(mine!==epoch)throw new Error('Sign-in changed.');
+    if(r.status!==200){var e=new Error(r.status===401?'The sign-in could not be verified.':'The role check failed ('+r.status+').');e.status=r.status;throw e}
+    if(jsonOf(r)!=='owner'){endSession('Only the Owner account can open this page.');throw finalError('Only the Owner account can open this page.')}
+    verifiedUntil=session.expires_at||0;
+  });
+}
+function renew(force){
+  if(closing||!session||!session.refresh_token)return Promise.reject(finalError('Sign in again.'));
+  if(refreshing)return refreshing;
+  var mine=epoch;
+  var job=(function(){
+    var step=(force||dueSoon(RENEW_MARGIN)||!session.expires_at)?timedFetch(CFG.origin+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:CFG.apiKey,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:session.refresh_token})}).then(function(r){
+      if(mine!==epoch)throw new Error('Sign-in changed.');
+      var body=jsonOf(r);
+      if(r.status!==200){if(refused(r.status,body)){endSession('The Owner session expired. Sign in again.');throw finalError('Session expired.')}throw new Error('The sign-in service is busy ('+r.status+').')}
+      var s=withExpiry(body);if(!s||!s.access_token||!s.refresh_token||!s.expires_at)throw new Error('The sign-in service gave an unusable answer.');
+      session=s;saveSession();
+    }):Promise.resolve();
+    return step.then(function(){return checkRole(mine).catch(function(e){if(mine===epoch&&session)verifiedUntil=0;throw e})}).then(function(){retries=0;scheduleNext();updateLock();return session});
+  })().catch(function(e){if(mine===epoch&&session&&!e.final){retryLater();updateLock()}throw e});
+  refreshing=job;
+  var clear=function(){if(refreshing===job)refreshing=null};job.then(clear,clear);
+  return job;
+}
+// A request with the Owner token. Any refusal (401, 403, or storage's 400 carrying statusCode 401/403) hides the figures,
+// renews the token and asks for the role again (not the Owner any more = signed out); the request is then sent once more. A
+// second token refusal ends the session; a second plain 403 is returned to the caller.
+function denial(r){if(r.status===401||r.status===403)return true;if(r.status===400){var b=jsonOf(r);return !!b&&(String(b.statusCode)==='401'||String(b.statusCode)==='403')}return false}
+function tokenFail(r){if(r.status===401)return true;var b=jsonOf(r);return (r.status===400||r.status===403)&&!!b&&/jwt|token/i.test(String(b.message||b.msg||''))}
+function authFetch(path,opts,ms){
+  if(closing||!session)return Promise.reject(finalError('Sign in again.'));
+  var send=function(){if(closing)return Promise.reject(finalError('Signing out.'));var h=Object.assign({},opts&&opts.headers||{},{apikey:CFG.apiKey,Authorization:'Bearer '+session.access_token});return timedFetch(CFG.origin+path,Object.assign({},opts||{},{headers:h}),ms)};
+  var pre=(!active()||dueSoon(60))?renew(false).catch(function(e){if(e.final||!active())throw e}):Promise.resolve();
+  return pre.then(send).then(function(r){
+    if(!denial(r))return r;
+    verifiedUntil=0;updateLock();
+    return renew(true).then(send).then(function(r2){if(tokenFail(r2)){endSession('The Owner session expired or could not be verified. Sign in again.');throw finalError('Session ended.')}return r2});
+  });
+}
+function getObject(path){return authFetch('/storage/v1/object/authenticated/phone/'+path,{method:'GET'},60000).then(function(r){var b=r.status===200?null:jsonOf(r);r.notFound=r.status===404||(r.status===400&&!!b&&String(b.statusCode)==='404');return r})}
+function gunzipText(buf){
+  var bytes=new Uint8Array(buf);
+  if(bytes.length>1&&bytes[0]===0x1f&&bytes[1]===0x8b){
+    if(typeof window.DecompressionStream!=='function')return Promise.reject(new Error('This browser cannot unpack the file (it needs iOS 16.4 or later, or a current Chrome).'));
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }
+  return Promise.resolve(new TextDecoder().decode(bytes));
+}
+function sha256hex(text){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)).then(function(d){return Array.prototype.map.call(new Uint8Array(d),function(b){return ('0'+b.toString(16)).slice(-2)}).join('')})}
+function ready(){if(started||closing)return;started=true;starting=false;$('signout').hidden=false;lockApp(false);updateLock()}
+// While the Owner role is not confirmed for the token in use (renewal pending or failing), the figures are hidden, as on the desktop.
+function updateLock(){if(!started||closing)return;if(active()){clearOutAsk();lockApp(false);return}showWait('The Owner sign-in has to be renewed before figures are shown again. The page keeps trying by itself; check the internet connection.',function(){renew(true).catch(function(){})})}
+function runScript(text){
+  return new Promise(function(resolve,reject){
+    var url=URL.createObjectURL(new Blob([text],{type:'text/javascript'})),s=document.createElement('script');
+    s.onload=function(){URL.revokeObjectURL(url);resolve()};s.onerror=function(){URL.revokeObjectURL(url);reject(new Error('The program could not be run.'))};
+    s.src=url;document.head.appendChild(s);
+  });
+}
+// Sign-out: the program may first finish its pending saves (beforeSignOut answers a promise of true = go on, false = stay);
+// then the server is asked to end this session (best effort, 5 s) and everything is cleared.
+var beforeSignOut=null,signingOut=false,shutdownFn=null;
+// The sign-out latch (R5): set the moment a sign-out of the running program is confirmed or forced (Sign out after the unsaved
+// check, "Sign out anyway", the renewal screen's Sign out, an automatic end of the session). It never clears until the page
+// reloads: the program is stopped, the app stays hidden, no request is sent except the logout call itself (authFetch and every
+// renewal refuse), and a renewal that finishes afterwards does not unlock or redraw anything.
+var closing=false;
+function closeLatch(){
+  if(closing)return;closing=true;stopTimer();
+  if(shutdownFn)try{shutdownFn()}catch(e){}
+  lockApp(true);$('signin').hidden=true;$('wait').hidden=false;$('waitMsg').textContent='Signing out...';$('waitRetry').hidden=true;$('waitOut').hidden=true;$('signout').hidden=true;
+}
+function signOut(msg,force){
+  if(signingOut)return;
+  var go=function(ok){
+    if(!ok){signingOut=false;return}
+    if(started||starting)closeLatch();     // every confirmed sign-out stops the program first: nothing late is sent or drawn
+    var tok=session&&session.access_token,done=function(){signingOut=false;endSession(msg||'Signed out.')};
+    if(!tok){done();return}
+    timedFetch(CFG.origin+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:CFG.apiKey,Authorization:'Bearer '+tok}},5000).then(done,done);
+  };
+  signingOut=true;
+  if(force||!beforeSignOut||!started||!active()){go(true);return}
+  Promise.resolve().then(beforeSignOut).then(function(ok){go(ok!==false)},function(){go(true)});
+}
+var API=Object.freeze({origin:CFG.origin,apiKey:CFG.apiKey,build:CFG.build,authFetch:authFetch,getObject:getObject,gunzipText:gunzipText,jsonOf:jsonOf,ready:ready,active:active,
+  signOut:function(msg,force){signOut(msg,force)},onSignOut:function(fn){beforeSignOut=typeof fn==='function'?fn:null},
+  onUnsaved:function(fn){unsavedFn=typeof fn==='function'?fn:null},onShutdown:function(fn){shutdownFn=typeof fn==='function'?fn:null},
+  // Hides the figures and asks for the role again (storage hides a refused object as 'not found', so the program calls this then).
+  verify:function(){if(!session)return Promise.reject(finalError('Sign in again.'));verifiedUntil=0;updateLock();return renew(true)}});
+function start(){
+  if(started||starting)return;starting=true;showWait('Opening V3...');
+  getObject('app/phone-app.js.gz').then(function(r){
+    if(r.notFound)throw new Error('the phone program is not in storage.');
+    if(r.status!==200)throw new Error('storage answered '+r.status+'.');
+    return gunzipText(r.buf);
+  }).then(function(text){
+    return sha256hex(text).then(function(h){
+      if(h!==CFG.bundleSha256)throw new Error('the program file in storage does not match this page, so it was not run. The page and the program file are from different versions.');
+      if(!window.SCGPhone)Object.defineProperty(window,'SCGPhone',{value:API,writable:false,configurable:false});
+      return runScript(text);
+    });
+  }).then(function(){if(!started){starting=false;showWait('V3 could not be opened: the program stopped while starting.',function(){location.reload()})}},function(e){
+    starting=false;if(e&&e.final)return;showWait('V3 could not be opened: '+String(e&&e.message||e),function(){start()});
+  });
+}
+$('signin').addEventListener('submit',function(e){
+  e.preventDefault();
+  var btn=$('signinBtn'),pw=$('password'),em=$('email'),pass=pw.value;pw.value='';
+  btn.disabled=true;$('signinMsg').textContent='Signing in...';
+  forget();var mine=epoch;
+  timedFetch(CFG.origin+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:CFG.apiKey,'Content-Type':'application/json'},body:JSON.stringify({email:String(em.value).trim(),password:pass})}).then(function(r){
+    pass='';
+    if(mine!==epoch)throw new Error('Sign-in changed.');
+    if(r.status!==200)throw new Error(r.status===400?'Email or password not accepted.':'The sign-in service answered '+r.status+'.');
+    var s=withExpiry(jsonOf(r));if(!s||!s.access_token||!s.refresh_token||!s.expires_at)throw new Error('The sign-in service gave an unusable answer.');
+    session=s;return checkRole(mine);
+  }).then(function(){saveSession();scheduleNext();$('signinMsg').textContent='';start()},function(x){
+    pass='';if(x&&x.final)return;forget();$('signinMsg').textContent=String(x&&x.message||x);
+  }).then(function(){btn.disabled=false});
+});
+$('waitRetry').addEventListener('click',function(){if(retryFn)retryFn()});
+// Sign out pressed on the renewal screen (R3-09): the session cannot save now, so the lookups not saved yet are named at once and
+// a second press signs out anyway. An automatic security sign-out (signOut(msg, true) from the program) stays immediate.
+function clearOutAsk(){if(!outAsk)return;outAsk='';$('waitOut').textContent='Sign out'}
+$('waitOut').addEventListener('click',function(){
+  if(!outAsk&&started&&unsavedFn){var l=[];try{l=unsavedFn()||[]}catch(e){}
+    if(l.length){outAsk='Not saved yet: '+l.join(', ')+'. If you sign out now, '+(l.length===1?'this change is':'these changes are')+' lost. Press "Sign out anyway" to sign out, or wait for the sign-in to be renewed.';$('waitMsg').textContent=outAsk;$('waitOut').textContent='Sign out anyway';return}}
+  clearOutAsk();signOut('Signed out.',true);
+});
+$('signout').addEventListener('click',function(){signOut('Signed out.',false)});
+// A sleeping phone misses its timers, so coming back to the page renews a sign-in that is due.
+function wake(){if(session&&(dueSoon(RENEW_MARGIN)||!active()))renew(false).catch(function(){})}
+window.addEventListener('focus',wake);window.addEventListener('online',wake);window.addEventListener('pageshow',wake);
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')wake()});
+setInterval(function(){updateLock();if(started&&session&&!active()&&!refreshing&&!renewTimer)renew(false).catch(function(){})},5000);
+(function(){
+  var st=store(),note='',s=null;
+  if(st){try{note=st.getItem(NOTE_KEY)||'';st.removeItem(NOTE_KEY);s=JSON.parse(st.getItem(SESSION_KEY)||'null')}catch(e){s=null}}
+  if(s&&s.access_token&&s.refresh_token){
+    session=withExpiry(s);showWait('Checking the Owner sign-in...');
+    renew(false).then(function(){start()},function(e){if(!e.final)showWait('The Owner sign-in could not be checked: '+String(e&&e.message||e),function(){location.reload()})});
+  }else showSignIn(note);
+})();
+})();
+</script>
+</body>
+</html>
