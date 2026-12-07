@@ -120,8 +120,8 @@ function boxForLabel(b, number) {
     const it = itemById(x.item_id); if (!it) throw new Error("A product of box " + b.box_number + " is not in the shipment data. Refresh and try again.");
     const o = { msku: it.msku, fnsku: it.fnsku, qty: Number(x.units) }; if (it.expiration_date) o.exp = String(it.expiration_date).slice(0, 10); return o; }) };
 }
-async function rpc(name, params) {
-  const { data, error, status } = await ctx.sb.rpc(name, params || {});
+async function rpc(name, params, sb) {   // sb: the client captured when the action started (pallet saves), else the current one
+  const { data, error, status } = await (sb || ctx.sb).rpc(name, params || {});
   if (error) { const e = new Error(cleanError(error.message)); e.raw = String(error.message || ""); e.code = error.code; e.status = status; e.refused = /^[0-9A-Z]{5}$/.test(String(error.code || "")); throw e; }
   return data;
 }
@@ -279,6 +279,7 @@ function render() {
   const h = ctx.host, typed = h.querySelector("#fbaScan")?.value || "";      // a scan being typed survives a redraw
   if (view === "list") h.innerHTML = listHtml();
   else if (view === "ship") h.innerHTML = shipHtml();
+  else if (view === "pallets") h.innerHTML = oplHtml();
   else if (view === "mixed") h.innerHTML = mixedHtml();
   else if (view === "box") h.innerHTML = boxHtml();
   else h.innerHTML = workHtml();
@@ -322,7 +323,7 @@ function shipHtml() {
   const usedNums = new Set(liveBoxes().map(b => Number(b.box_number))), top = Math.max(0, ...usedNums), free = [];
   for (let n = 1; n < top; n++) if (!usedNums.has(n)) free.push(n);
   const freeRows = free.length ? `<tr><td class="num" style="text-align:left;width:110px">${esc(ranges(free))}</td><td class="wide" colspan="3"><span class="muted">Free. Used for the next ${plural(free.length, "box", "boxes")}.</span></td></tr>` : "";
-  return `${headHtml("list", "Back to shipments")}<div id="fbaNote">${noteHtml()}</div>${pendingHtml()}
+  return `${headHtml("list", "Back to shipments")}${oplSeg(false)}<div id="fbaNote">${noteHtml()}</div>${pendingHtml()}
     <div class="card">${scanHtml("Scan product barcode")}<div class="fbaHint">Scanning a product selects it and verifies it in one step.</div>
       <div class="fbaRow" style="margin-top:10px"><button id="fbaMixed">Mixed box</button><button id="fbaBoxesBtn" class="fbaPhoneOnly">Boxes (${fmt(liveBoxes().length)})</button></div></div>${choiceHtml()}
     <div class="tablewrap" style="display:block;margin-bottom:14px"><table class="fbaTable"><thead><tr><th class="img"></th><th>Product</th><th class="loc">Location</th><th class="num">Expected</th><th class="num">Packed</th><th class="num">Remaining</th><th class="act"></th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -845,6 +846,7 @@ function bind() {
   on("#fbaMore", "click", () => { if (busy || staleDetail) return; saved = null; cfg = newCfg(itemById(sel)); markWork(); render(); });
   on("#fbaPending", "click", () => checkPending());
   on("#fbaChgPallet", "click", () => openPalletChange());
+  if (view === "ship" || view === "pallets") bindOpl();
   on("#fbaCam", "click", () => { const my = sess; ctx.scanCamera(code => { if (my === sess) onScan(code); }); });
   const scan = on("#fbaScan", "keydown", e => { if (e.key === "Enter" || e.key === "Tab") { if (scan.value.trim()) { e.preventDefault(); finishScan(); } } });
   if (scan) scan.addEventListener("input", () => { clearTimeout(scanTimer); scanTimer = setTimeout(() => { if (scan.value.trim().length >= 8) finishScan(); }, 350); });
@@ -955,13 +957,14 @@ async function refresh() {
   try {
     if (view === "list") { if (!(await loadShipments())) return; render(); return; }
     const id = detail.shipment.shipment_id; if (!(await loadDetail(id))) return;
+    if (view === "pallets" && !(await loadOpl(id))) return;
     if (note && note.readFail) note = null;
     if (view === "work") {
       // figures on screen stay as typed; only the facts around them are refreshed
       if (!itemById(sel)) { openShip(); return; }
       render();
     } else render();
-  } catch (e) { if (g === gen) say("red", "Could not refresh: " + e.message); }
+  } catch (e) { if (g === gen) { if (view === "pallets") { oplStale = true; note = { level: "red", readFail: true, text: "Could not refresh: " + e.message }; render(); } else say("red", "Could not refresh: " + e.message); } }
 }
 async function printItemLabels() {
   if (busy || printBusy) return;
@@ -1516,15 +1519,303 @@ async function closeShort(closed) {
   } finally { if (my === sess) { busy = false; render(); } }
 }
 
+// ---------------------------------------------------------------- outbound pallets (working shipments, Stage 2)
+// Employees record each finished shipping pallet of a released shipment: length, width, height (in), weight (lb) and
+// stackable. These are shipping pallets only, not storage pallets: nothing here touches inventory, boxes or labels.
+// A pallet can be changed or deleted until it is locked (a later stage locks it when it is used for the shipment).
+//  - A change carries the pallet version seen when Edit was pressed. A later read (Refresh) never moves that version on
+//    silently: if the pallet was changed meanwhile, the form is filled with the latest figures and the employee is told;
+//    if it was deleted or locked, the form is closed and the employee is told.
+//  - A save carries a request id that is kept in this browser (with the exact figures) until its outcome is known, also
+//    over a reload: after a lost answer, Retry sends the same request, so a pallet is never saved twice. Each record has its
+//    own storage key (user, shipment, request id), so tabs never overwrite each other's records; one at a time per user and
+//    shipment (a browser lock per user and shipment is taken first; only while it is held is the save checked, kept, sent):
+//    a user only ever sees and resends their own, and a shipment with an unanswered save takes no other pallet change until
+//    it is settled. When another tab settles it, this tab closes the form and reads the pallets again before any change.
+//    Under the lock only the save itself is awaited (at most 30 seconds, then "NOT CONFIRMED", kept; a later answer is ignored, Retry settles it); the pallets are read
+//    again after the lock was given back (at most 20 seconds). A save still waiting for the lock is refused if the sign-in
+//    or the shipment changed, or another tab settled a save of this shipment meanwhile; it uses the client it was pressed with.
+//  - Whenever an expected read of the pallets fails (after a change, a refusal, Refresh, Read again), the screen is marked
+//    out of date and changes are paused until a read succeeds. A change makes older reads still on their way count for
+//    nothing.
+//  - A definite refusal (HTTP 400/409 with a database code, as in V3) is "NOT SAVED". "COULD NOT CONFIRM" is a request id
+//    already used for something else, or an account that may no longer use the shipment: the pallets are read again before
+//    anything else can be saved. Anything else is "NOT CONFIRMED" (kept, Retry).
+//  - Delete needs a second press within 8 seconds, of the same pallet at the same version; a read that shows the pallet
+//    changed or gone cancels it.
+//  - The form stays closed until the pallets have been read; a background read never resets what is being typed.
+let opl = null, oplEdit = null, oplEditVer = null, oplDel = null, oplForm = null, oplPend = null, oplStyled = false, oplDelTimer = null, oplStale = false, oplNeedsReread = false, oplSettle = 0, oplSeen = null;
+const OPL_MAX = { l: 120, w: 120, h: 120, wt: 5000 }, OPL_PFX = "scg.portal.fbaOpl.pend.", OPL_LOCK = "scg-ws:";
+// Deadlines (ms): a save or delete waits at most mut for its answer (then it is "no answer": NOT CONFIRMED), a read at most read.
+const OPL_T = { mut: 30000, read: 20000 };
+function oplTimed(p, ms) { let t; const lim = new Promise((_, no) => { t = setTimeout(() => { const e = new Error(`no answer within ${Math.round(ms / 1000)} seconds`); e.timedOut = true; e.status = 0; no(e); }, ms); });
+  return Promise.race([Promise.resolve(p), lim]).finally(() => clearTimeout(t)); }
+const oplNum = v => { const n = Number(v); return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : ""; };
+const oplTime = v => { const d = new Date(String(v || "")); return isNaN(d.getTime()) ? "" : d.toLocaleString("en-US", { month: "2-digit", day: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit" }); };
+const oplFormOf = p => ({ l: oplNum(p.length_in), w: oplNum(p.width_in), h: oplNum(p.height_in), wt: oplNum(p.weight_lb), st: p.stackable ? "yes" : "no" });
+// unanswered pallet saves, one storage key each: "<prefix><user id>.<shipment id>.<request id>" = { id, user, shipmentId, params, label, ... }
+const oplUser = () => { try { const u = ctx && typeof ctx.userId === "function" ? ctx.userId() : null; return typeof u === "string" && u ? u : null; } catch (e) { return null; } };
+const oplKeyOf = p => `${OPL_PFX}${p.user}.${Number(p.shipmentId)}.${p.id}`;
+const oplValid = p => !!p && typeof p.id === "string" && !!p.id && !!p.params && Number(p.shipmentId) > 0 && typeof p.user === "string" && !!p.user;
+function oplRead(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
+// the user's unanswered saves (all shipments, oldest first), and the one of the open shipment
+function oplMine(u = oplUser()) { const out = []; if (!u) return out;
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(`${OPL_PFX}${u}.`)) { const p = oplRead(k); if (oplValid(p) && p.user === u && oplKeyOf(p) === k) out.push(p); } } } catch (e) {}
+  return out.sort((a, b) => String(a.at || "").localeCompare(String(b.at || ""))); }
+function oplReadPend() { if (!detail) return null; return oplMine().find(p => Number(p.shipmentId) === Number(detail.shipment.shipment_id)) || null; }
+// Throws when the record cannot be kept (then nothing is sent). Called only while the shipment's browser lock is held.
+function oplKeepPend(p) { const k = oplKeyOf(p), text = JSON.stringify(p);
+  localStorage.setItem(k, text); if (localStorage.getItem(k) !== text) { localStorage.removeItem(k); throw new Error("not kept"); }
+  oplPend = p; }
+// A settlement token per lock scope ("scg-ws-settle:<user>:fba:<shipment>"), kept in this browser: it goes up BEFORE a settled
+// save is removed, and the save is removed only if that worked (else it stays kept and the storage problem is shown; it is
+// never reported as settled). Before anything is sent the token is written once, so it can be stored. The list remembers its
+// value at its last successful read (oplSeen); a fresh save takes that value when it is pressed and compares it under the
+// lock, so a settlement in another tab is noticed even before its storage event has arrived here.
+const oplTokKey = (u, sid) => `scg-ws-settle:${u}:fba:${Number(sid)}`;
+const oplTok = (u, sid) => { const v = Number(oplRead(oplTokKey(u, sid))); return Number.isFinite(v) ? v : 0; };
+function oplTokSet(u, sid, n) { try { const k = oplTokKey(u, sid), v = JSON.stringify(n); localStorage.setItem(k, v); return localStorage.getItem(k) === v; } catch (e) { return false; } }
+const oplTokReady = (u, sid) => oplTokSet(u, sid, oplTok(u, sid));
+// false: not settled here (the token could not be stored): the save stays kept
+function oplDropPend(pd) { const k = oplKeyOf(pd), p = oplRead(k);
+  if (p && p.id === pd.id) { if (!oplTokSet(pd.user, pd.shipmentId, oplTok(pd.user, pd.shipmentId) + 1)) return false; try { localStorage.removeItem(k); } catch (e) { return false; } }
+  if (oplPend && oplPend.id === pd.id) oplPend = null; return true; }
+const OPL_NOSETTLE = "The database answered, but this browser could not record that the save is settled (site storage is full or blocked). The save is still kept here: allow or free site storage for this page, then press Retry (the pallet cannot be saved twice).";
+// a save was settled in another tab: every open entry of the list is closed and the list is out of date until it is read again
+function oplCloseEditors() { oplSettle++; oplStale = true; oplEdit = null; oplEditVer = null; oplForm = null; oplDel = null; oplPend = oplReadPend(); }
+// One pallet save per user and shipment at a time across the tabs of this browser: the browser lock "scg-ws:<user>:fba:<shipment>"
+// (Web Locks, exclusive, only if free) is taken first; only while it is held is the save checked against kept saves, kept
+// and sent. Nothing is kept before the lock is held, so another tab never sees (or retries) a save that is not sent, and a
+// kept save is only ever removed when it was settled. Without Web Locks nothing can be saved here (fail closed).
+const oplHasLocks = () => { try { return !!(navigator.locks && typeof navigator.locks.request === "function"); } catch (e) { return false; } };
+async function oplWithLock(u, sid, fn) { if (!oplHasLocks()) return "nolock";
+  try { return await navigator.locks.request(`${OPL_LOCK}${u}:fba:${Number(sid)}`, { mode: "exclusive", ifAvailable: true }, l => l ? fn() : "busy"); } catch (e) { return "nolock"; } }
+const OPL_NOLOCK = "Nothing was sent: this browser cannot keep its other tabs from saving at the same time (no Web Locks), so pallets cannot be saved here. Use a current Chrome, Edge or Safari.";
+const OPL_BUSY = "Nothing was sent: another tab of this browser is saving a pallet of this shipment right now. Wait until it has finished, then check the list and save again if needed.";
+const OPL_CHANGED = "The shipment changed in another tab - check and try again. Nothing was sent.";
+const OPL_MOVED = "Nothing was sent: the sign-in or the open shipment changed while this save was waiting. Check the pallet list and save again if needed.";
+// still the same sign-in (sess, client, user) and the same open shipment as when the save or Retry was pressed
+const oplSame = (my, sb, u, id) => my === sess && !!ctx && ctx.sb === sb && oplUser() === u && view === "pallets" && !!detail && Number(detail.shipment.shipment_id) === Number(id);
+// Every end of a save or Retry, after the lock was given back: the pallets are read again if that is owed (an answer came, or
+// a settlement in another tab was seen meanwhile), then what depends on that read is done (after), then busy ends.
+async function oplUnbusy(my, id, n, after) { if (my !== sess) return; let read = false;
+  while (oplNeedsReread && my === sess) { oplNeedsReread = false; read = await oplReread(id, my, after ? after.fail : "The pallets could not be read again: press Read again."); }
+  if (my !== sess) return;
+  if (after) after.done(read);
+  busy = false; if (n) note = n; render(); }
+// definite refusal (as V3: HTTP 400/409 with a database code), "could not confirm", or unknown
+const oplKind = e => /^(REQUEST_ID_USED|ACCESS_LOST)/.test(String(e.raw || e.message || "")) || String(e.code || "") === "42501" ? "unconfirmed"
+  : (Number(e.status) === 400 || Number(e.status) === 409) && /^[0-9A-Z]{5}$/.test(String(e.code || "")) ? "refused" : "unknown";
+// a read of the pallets that this screen expects; if it fails the screen is out of date until a read succeeds
+async function oplReread(id, my, failText) {
+  try { const ok = await loadOpl(id); return my === sess && ok; }   // false without an answer: a later read (it decides) was started
+  catch (e) { if (my !== sess) return false; oplStale = true; if (failText) note = { level: note && note.level === "green" ? "amber" : (note ? note.level : "red"), title: note && note.title, text: `${note && note.text ? note.text + " " : ""}${failText}` }; return false; } }
+const oplPendHere = () => { oplPend = oplReadPend(); return oplPend; };
+const oplLocked = () => busy || opl == null || oplStale || !!oplPendHere() || !oplHasLocks();
+function oplNext() { const used = new Set((opl || []).map(p => Number(p.pallet_number))); let n = 1; while (used.has(n)) n++; return n; }
+function oplBlank() { const last = (opl || []).slice().sort((a, b) => Number(b.pallet_number) - Number(a.pallet_number))[0];
+  return { l: last ? oplNum(last.length_in) : "48", w: last ? oplNum(last.width_in) : "40", h: "", wt: "", st: "yes" }; }
+// Reads the pallets. The pallet being changed is checked against the version captured when Edit was pressed.
+async function loadOpl(id) {
+  const g = gen, u0 = oplUser(), t0 = u0 ? oplTok(u0, id) : null;   // t0: the settlement token when this read started
+  const r = await oplTimed(rpc("fba_outbound_pallets_v1", { p_fba_shipment_id: id, p_working_shipment_id: null }), OPL_T.read); if (g !== gen) return false;
+  opl = (r && r.pallets) || []; oplStale = false; oplSeen = u0 ? { user: u0, id: Number(id), tok: t0 } : null;
+  if (oplDel) { const p = opl.find(x => Number(x.pallet_id) === Number(oplDel.id));
+    if (!p || p.locked || Number(p.row_version) !== Number(oplDel.v)) { oplDel = null; clearTimeout(oplDelTimer);
+      note = { level: "amber", title: "NOT DELETED", text: p ? `Pallet ${p.pallet_number} was changed meanwhile, so it was not deleted. Check it, then press Delete again if needed.` : "The pallet was deleted meanwhile." }; } }
+  if (oplEdit) { const p = opl.find(x => Number(x.pallet_id) === Number(oplEdit));
+    if (!p || p.locked) { oplEdit = null; oplEditVer = null; oplForm = null;
+      note = { level: "amber", title: "NOT SAVED", text: p ? `Pallet ${p.pallet_number} was locked meanwhile, so it can no longer be changed. Your changes were not saved.` : "The pallet you were changing was deleted meanwhile. Your changes were not saved." }; }
+    else if (Number(p.row_version) !== Number(oplEditVer)) { oplEditVer = Number(p.row_version); oplForm = oplFormOf(p);
+      note = { level: "amber", title: "CHANGED MEANWHILE", text: `Pallet ${p.pallet_number} was changed by someone else meanwhile. The form now shows its latest figures: check them and save again if needed.` }; } }
+  return true;
+}
+function oplStyle() {
+  if (oplStyled) return; oplStyled = true;
+  const s = document.createElement("style");
+  s.textContent = `.fbaSeg{display:flex;gap:4px;margin:0 0 12px;flex-wrap:wrap}.fbaSeg button.on{background:#1769aa;color:#fff;border-color:#1769aa}
+.fbaOplForm .fbaGrid5 label{font-size:12px;font-weight:700;color:#53657a;margin-bottom:4px;display:block}#fbaView .fbaOplForm input,#fbaView .fbaOplForm select{font-size:20px;padding:12px;width:100%}
+.fbaOplTable td.num{width:90px}.fbaOplTable tr.tot td{font-weight:700;background:#f5f7fa}.fbaOplTable td.act{width:170px}
+@media(max-width:700px){.fbaSeg button{flex:1}.fbaOplForm .fbaGrid5{grid-template-columns:repeat(2,minmax(0,1fr))}.fbaOplForm .fbaGrid5>div:last-child{grid-column:1/-1}.fbaOplTable tr.tot{grid-template-columns:1fr 1fr}}`;
+  document.head.appendChild(s);
+}
+const oplSeg = on => { oplStyle(); return `<div class="fbaSeg" role="tablist"><button type="button" id="fbaSegList" class="${on ? "" : "on"}" aria-selected="${!on}">Shipment list</button><button type="button" id="fbaSegPallets" class="${on ? "on" : ""}" aria-selected="${!!on}">Outbound pallets</button></div>`; };
+function oplPendHtml(pd) {
+  const x = pd.params.p_pallet || {};
+  return `<div class="fbaBlock" id="fbaOplPend" style="background:#fff8e6;border-color:#8a5a00"><b>The last pallet save of this shipment did not get an answer</b> (${pd.label ? esc(pd.label) : "pallet"}: ${esc(oplNum(x.length_in))} x ${esc(oplNum(x.width_in))} x ${esc(oplNum(x.height_in))} in, ${esc(oplNum(x.weight_lb))} lb). It may have been saved.
+    Press <b>Retry</b>: it sends the same request, so the pallet cannot be saved twice. <div class="fbaRow" style="margin-top:8px"><button id="fbaOplRetry" class="primary fbaBig" type="button"${busy ? " disabled" : ""}>Retry</button></div></div>`;
+}
+function oplHtml() {
+  const s = detail.shipment, items = itemsOf(), exp = items.reduce((a, i) => a + Number(i.expected_units), 0), live = opl || [], ready = opl != null, pd = oplPendHere();
+  if (!oplForm) oplForm = oplBlank();
+  const f = oplForm, editing = oplEdit ? live.find(p => Number(p.pallet_id) === Number(oplEdit)) : null, total = live.reduce((a, p) => a + Number(p.weight_lb), 0), off = !ready || !!pd || busy || oplStale || !oplHasLocks() ? " disabled" : "", rowOff = pd || oplStale || busy || !oplHasLocks() ? " disabled" : "";
+  const elsewhere = oplMine().filter(p => !detail || Number(p.shipmentId) !== Number(s.shipment_id)), delOn = p => !!oplDel && Number(oplDel.id) === Number(p.pallet_id) && Number(oplDel.v) === Number(p.row_version);
+  const rows = live.map(p => `<tr><td class="wide"><b>Pallet ${esc(p.pallet_number)}</b></td><td class="num" data-l="L">${esc(oplNum(p.length_in))}</td><td class="num" data-l="W">${esc(oplNum(p.width_in))}</td><td class="num" data-l="H">${esc(oplNum(p.height_in))}</td><td class="num" data-l="lb">${esc(fmt(Number(p.weight_lb)))}</td><td class="num" data-l="Stackable">${p.stackable ? "Yes" : "No"}</td><td class="wide"><span class="muted">${esc(p.updated_by || p.entered_by || "")} · ${esc(oplTime(p.updated_at || p.created_at))}</span></td>
+    <td class="act">${p.locked ? `<span class="muted">Locked</span>` : `<button type="button" data-opl-edit="${esc(p.pallet_id)}"${rowOff}>Edit</button> <button type="button" data-opl-del="${esc(p.pallet_id)}"${rowOff}${delOn(p) ? ' class="primary"' : ""}>${delOn(p) ? "Press again to delete" : "Delete"}</button>`}</td></tr>`).join("");
+  const field = (k, label, ph) => `<div><label for="fbaOpl_${k}">${label}</label><input id="fbaOpl_${k}" data-opl-f="${k}" inputmode="decimal" autocomplete="off" value="${esc(f[k])}" placeholder="${ph}"${!ready || pd ? " disabled" : ""}></div>`;
+  return `${headHtml("list", "Back to shipments")}${oplSeg(true)}<div id="fbaNote">${noteHtml()}</div>${pendingHtml()}
+    <div class="card"><div class="fbaRow"><div style="flex:1"><h2>Outbound pallets · ${esc(s.shipment_name)}</h2><span class="muted">Shipment ${esc(s.amazon_shipment_id)} | ${fmt(items.length)} ${plural(items.length, "product")} | ${fmt(liveBoxes().length)} ${plural(liveBoxes().length, "box", "boxes")} | ${fmt(exp)} Amazon units</span></div><span class="pill">${ready ? `${fmt(live.length)} ${plural(live.length, "pallet")} entered` : "Not read yet"}</span></div>
+    <div class="fbaBlock" style="background:#eef6ff;border-color:#1769aa">These are shipping pallets for this shipment only, not storage pallets.</div>
+    ${!ready ? `<p class="muted" id="fbaOplWait">Loading…</p>` : rows ? `<div class="tablewrap" style="display:block"><table class="fbaTable fbaOplTable"><thead><tr><th>Pallet</th><th class="num">Length (in)</th><th class="num">Width (in)</th><th class="num">Height (in)</th><th class="num">Weight (lb)</th><th class="num">Stackable</th><th>Entered by · time</th><th class="act"></th></tr></thead><tbody>${rows}<tr class="tot"><td class="wide">Total</td><td class="wide" colspan="3"></td><td class="num" data-l="lb">${esc(fmt(total))}</td><td colspan="3"></td></tr></tbody></table></div>` : `<p class="muted">No pallet entered yet.</p>`}</div>
+    ${oplStale ? `<div class="fbaBlock" id="fbaOplStale" style="background:#fdecea;border-color:#b3261e"><b>The pallet list could not be read again.</b> What is shown may be out of date, so pallet changes are paused until it is read again. <div class="fbaRow" style="margin-top:8px"><button id="fbaOplReload" class="fbaBig" type="button"${busy ? " disabled" : ""}>Read again</button></div></div>` : ""}
+    ${pd ? oplPendHtml(pd) : ""}
+    ${oplHasLocks() ? "" : `<div class="fbaBlock" id="fbaOplNoLocks" style="background:#fdecea;border-color:#b3261e"><b>Pallets cannot be saved in this browser.</b> It cannot keep its other tabs from saving at the same time (no Web Locks). The list can be read; use a current Chrome, Edge or Safari to save pallets.</div>`}
+    ${elsewhere.length ? `<div class="fbaBlock" id="fbaOplElsewhere" style="background:#fff8e6;border-color:#8a5a00">${elsewhere.map(p => `A pallet save for shipment <b>${esc(p.shipmentLabel || p.shipmentId)}</b> did not get an answer yet.`).join(" ")} Open that shipment's Outbound pallets and press Retry there.</div>` : ""}
+    <div class="card fbaOplForm"><h2>${editing ? `Change pallet ${esc(editing.pallet_number)}` : ready ? `Add pallet ${oplNext()}` : "Add pallet"}</h2><span class="muted">${ready ? "Measure the finished pallet including the pallet itself." : "The form opens when the pallets have been read. If they could not be read, press Refresh."}</span>
+    <div class="fbaGrid5">${field("l", "Length (inches)", "Enter")}${field("w", "Width (inches)", "Enter")}${field("h", "Height (inches)", "Enter")}${field("wt", "Weight (lb)", "Enter")}
+      <div><label for="fbaOpl_st">Stackable</label><select id="fbaOpl_st" data-opl-f="st"${!ready || pd ? " disabled" : ""}><option value="yes"${f.st === "yes" ? " selected" : ""}>Yes</option><option value="no"${f.st === "no" ? " selected" : ""}>No</option></select></div></div>
+    <div class="fbaRow" style="margin-top:12px"><button id="fbaOplSave" class="primary fbaBig" type="button"${off}>${editing ? "Save changes" : "Save pallet"}</button>${editing ? `<button id="fbaOplCancel" type="button">Cancel</button>` : ""}<span class="muted">Saved pallets show in the list above with your name and the time.</span></div></div>`;
+}
+function openOpl() {
+  if (busy || !detail) return; const my = sess, id = Number(detail.shipment.shipment_id);
+  view = "pallets"; note = null; choice = null; opl = null; oplEdit = null; oplEditVer = null; oplDel = null; oplForm = null; oplStale = false; oplPend = oplReadPend(); render();
+  // the form was closed while reading, so nothing typed is lost when it is set up from the pallets read
+  loadOpl(id).then(ok => { if (ok && my === sess && view === "pallets") { if (!oplEdit) oplForm = null; render(); } }, e => { if (my === sess && view === "pallets") { note = { level: "red", text: "The pallets could not be read: " + e.message + " Press Refresh." }; render(); } });
+}
+function bindOpl() {
+  const h = ctx.host;
+  on("#fbaSegPallets", "click", () => { if (view !== "pallets") openOpl(); });
+  on("#fbaSegList", "click", () => { if (view === "pallets" && !busy) openShip(); });
+  if (view !== "pallets") return;
+  h.querySelectorAll("[data-opl-f]").forEach(el => el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => { oplForm[el.dataset.oplF] = el.value; }));
+  h.querySelectorAll("[data-opl-f]").forEach(el => el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); oplSave(); } }));
+  on("#fbaOplSave", "click", () => oplSave());
+  on("#fbaOplRetry", "click", () => oplRetry());
+  on("#fbaOplReload", "click", () => { if (busy || !detail) return; const my = sess, id = Number(detail.shipment.shipment_id), g = ++gen;
+    note = null;   // cleared BEFORE the read: a warning the read gives (pallet changed or deleted meanwhile) stays
+    loadOpl(id).then(ok => { if (ok && my === sess && view === "pallets") { if (!oplEdit) oplForm = null; render(); } }, e => { if (my === sess && g === gen && view === "pallets") { oplStale = true; note = { level: "red", text: "The pallets could not be read: " + e.message }; render(); } }); });
+  on("#fbaOplCancel", "click", () => { if (busy) return; oplEdit = null; oplEditVer = null; oplForm = null; note = null; render(); });
+  h.querySelectorAll("[data-opl-edit]").forEach(b => b.addEventListener("click", () => { if (oplLocked()) return; const p = (opl || []).find(x => Number(x.pallet_id) === Number(b.dataset.oplEdit)); if (!p) return;
+    oplEdit = Number(p.pallet_id); oplEditVer = Number(p.row_version); oplDel = null; note = null; oplForm = oplFormOf(p); render(); }));
+  h.querySelectorAll("[data-opl-del]").forEach(b => b.addEventListener("click", () => oplDelete(Number(b.dataset.oplDel))));
+}
+async function oplSave() {
+  if (!detail || oplLocked()) return; const user = oplUser(); const f = oplForm || {}, names = { l: "Length", w: "Width", h: "Height", wt: "Weight" }, v = {};
+  for (const k of ["l", "w", "h", "wt"]) { v[k] = measure(f[k], OPL_MAX[k]); if (v[k] == null) { note = { level: "red", text: `${names[k]} must be above 0 and at most ${fmt(OPL_MAX[k])}${k === "wt" ? " lb" : " inches"} (up to 2 decimals).` }; render(); return; } }
+  const editing = oplEdit ? (opl || []).find(p => Number(p.pallet_id) === Number(oplEdit)) : null;
+  if (oplEdit && !editing) { oplEdit = null; oplEditVer = null; note = { level: "red", title: "NOT SAVED", text: "This pallet is no longer on record. Nothing was saved." }; render(); return; }
+  const params = { p_pallet_id: editing ? Number(editing.pallet_id) : null, p_fba_shipment_id: Number(detail.shipment.shipment_id), p_working_shipment_id: null, p_expected_version: editing ? Number(oplEditVer) : null,
+    p_pallet: { length_in: v.l, width_in: v.w, height_in: v.h, weight_lb: v.wt, stackable: f.st !== "no" } };
+  if (!user) { note = { level: "red", title: "NOT SAVED", text: "Nothing was sent: the signed-in user could not be identified. Sign in again." }; render(); return; }
+  const pd = { id: crypto.randomUUID(), user, params, shipmentId: params.p_fba_shipment_id, shipmentLabel: String(detail.shipment.amazon_shipment_id || detail.shipment.shipment_name || ""), label: editing ? `pallet ${editing.pallet_number}` : "new pallet", editing: !!editing, at: new Date().toISOString() };
+  if (!oplHasLocks()) { note = { level: "red", title: "NOT SAVED", text: OPL_NOLOCK }; render(); return; }
+  const my = sess, id = pd.shipmentId, sb = ctx.sb, st = oplSettle, sn = oplSeen; let after = null; busy = true; render();   // no second press while the lock is asked for; sn: the read this save was entered on
+  // under the lock: the sign-in and the shipment are checked again, and a settlement in another tab while the lock was asked
+  // for refuses this save (the screen it was made on may be out of date); then it is kept before anything is sent; after a
+  // lost answer (also after a reload) Retry sends exactly this request again
+  const out = await oplWithLock(user, id, async () => {
+    if (!oplSame(my, sb, user, id)) return "moved";
+    if (oplSettle !== st) { oplNeedsReread = true; return "changed"; }
+    // settled in another tab, its storage event not here yet: the same closing of the entries, then read again
+    if (!sn || sn.user !== user || sn.id !== Number(id) || oplTok(user, id) !== sn.tok) { oplCloseEditors(); oplNeedsReread = true; gen++; render(); return "changed"; }
+    if (oplMine(user).some(x => Number(x.shipmentId) === Number(id))) return "another";
+    pd.sent = { at: Date.now() };   // this attempt: a Retry waits until its deadline has passed
+    if (!oplTokReady(user, id)) return "store"; try { oplKeepPend(pd); } catch (e) { return "store"; }
+    after = await oplSend(pd, sb); return "sent"; });
+  return oplUnbusy(my, id, out === "sent" ? null : { level: "red", title: "NOT SAVED", text: out === "busy" ? OPL_BUSY : out === "moved" ? OPL_MOVED : out === "changed" ? OPL_CHANGED : out === "another" ? "Nothing was sent. Another pallet save of this shipment (in another tab) has no answer yet: settle it first (Retry)." : out === "store" ? "Nothing was sent. This browser could not keep the request, so a retry after a lost answer would not be safe. Allow site storage for this page." : OPL_NOLOCK }, after);
+}
+// Retry takes the same lock and reads the kept save again under it (another tab may have settled it meanwhile). It is
+// allowed on an out-of-date list (it sends exactly the request that was made), not after a sign-in change. It is never sent
+// while an earlier attempt of the same save may still be under way: an attempt that did not end in this browser (the page was
+// closed or reloaded while it was sent, or ended early without a certain answer) blocks Retry until its deadline has passed
+// since it was sent. The database ends any statement after 8 seconds, so after that the answer to a Retry is the answer for
+// the save.
+async function oplRetry() { const pd = oplPendHere(), u = oplUser(); if (busy || !pd || pd.user !== u) return;
+  if (!oplHasLocks()) { note = { level: "red", title: "NOT SENT", text: OPL_NOLOCK }; render(); return; }
+  const my = sess, id = pd.shipmentId, sb = ctx.sb; let after = null, wait = 0; busy = true; render();
+  const out = await oplWithLock(u, id, async () => { if (!oplSame(my, sb, u, id)) return "moved"; const q = oplRead(oplKeyOf(pd)); if (!(oplValid(q) && q.id === pd.id && q.user === u)) return "gone";
+    const left = q.sent ? Number(q.sent.at) + OPL_T.mut - Date.now() : 0; if (left > 0) { wait = Math.ceil(left / 1000); return "early"; }
+    q.sent = { at: Date.now() }; if (!oplTokReady(u, id)) return "store"; try { oplKeepPend(q); } catch (e) { return "store"; }
+    after = await oplSend(q, sb); return "sent"; });
+  return oplUnbusy(my, id, out === "gone" || out === "sent" ? null : { level: "red", title: "NOT SENT", text: out === "busy" ? OPL_BUSY : out === "moved" ? OPL_MOVED
+    : out === "early" ? `Not sent: the last attempt of this save was sent less than ${Math.round(OPL_T.mut / 1000)} seconds ago and may still reach the database. Press Retry again in ${wait} ${wait === 1 ? "second" : "seconds"}.`
+    : out === "store" ? "Nothing was sent. This browser could not keep the request, so a retry after a lost answer would not be safe. Allow site storage for this page." : OPL_NOLOCK }, after); }
+// Under the lock only the save itself is awaited, at most OPL_T.mut, with the client captured when it was pressed; the read
+// that follows is done by oplUnbusy after the lock was given back.
+async function oplSend(pd, sb) {
+  const my = sess; gen++; busy = true; note = null; render();   // older reads still on their way count for nothing
+  const call = rpc("fba_outbound_pallet_save_v1", Object.assign({ p_request_id: pd.id }, pd.params), sb);
+  try { return oplOutcome(pd, my, true, await oplTimed(call, OPL_T.mut)); }
+  catch (e) { if (e && e.timedOut) call.catch(() => {}); return oplOutcome(pd, my, false, e); }   // a late answer is ignored
+}
+// The answer to a save. No answer: kept; an answer that comes later is ignored (nothing is removed, shown or read because of
+// it), only Retry (same request id: the database answers it with the first answer) settles it. Otherwise the save is settled;
+// returns what to do after the pallets were read again (outside the lock), or null.
+function oplOutcome(pd, my, ok, x) {
+  if (!ok && oplKind(x) === "unknown") {
+    if (my === sess) note = { level: "amber", title: "NOT CONFIRMED", text: `No answer from the database (${x.message}). The pallet may have been saved. Press Retry once ${Math.round(OPL_T.mut / 1000)} seconds have passed since it was sent: it sends the same request, so the pallet cannot be saved twice.` }; return null; }
+  if (!oplDropPend(pd)) { if (my !== sess) return null; oplNeedsReread = true; note = { level: "red", title: "STORAGE PROBLEM", text: OPL_NOSETTLE }; return { fail: "The list could not be read again: press Read again.", done: () => {} }; }   // not settled here: kept, Retry
+  if (my !== sess) return null;
+  if (ok) {
+    if (pd.editing) { oplEdit = null; oplEditVer = null; } const n = x && x.pallet ? x.pallet.pallet_number : "";
+    note = { level: "green", text: `Pallet ${n} ${pd.editing ? "changed" : "saved"}${x && (x.replayed || x.repeated) ? " (it was already saved by the first press)" : ""}.` };
+    oplNeedsReread = true;
+    return { fail: "The list could not be read again: changes are paused until it is read again.", done: () => { if (!oplEdit) oplForm = null; } }; }
+  if (oplKind(x) === "unconfirmed") {
+    // the database does not say whether this save was recorded: the entry is closed and the pallets are read again; nothing
+    // can be saved until that read succeeded, so the employee checks the list before entering the pallet again
+    oplEdit = null; oplEditVer = null; oplForm = null; oplDel = null; oplStale = true; oplNeedsReread = true;
+    note = { level: "red", title: "COULD NOT CONFIRM", text: `Whether ${pd.label} was saved could not be confirmed (${x.message}). Nothing more was saved. Check the pallet list before entering this pallet again.` };
+    return { fail: "The pallet list could not be read again: press Read again.", done: read => { if (read) note = { level: "red", title: "COULD NOT CONFIRM", text: note.text + " The list was read again and shows what is on record." }; if (!oplEdit) oplForm = null; } }; }
+  // refused by the database: nothing of this entry was saved; the request is settled
+  if (/changed by someone else|no longer on record|LOCKED/i.test(x.raw || x.message)) {
+    const was = oplEdit; oplNeedsReread = true; note = { level: "red", title: "NOT SAVED", text: x.message };
+    return { fail: "", done: latest => {
+      // loadOpl has put the latest figures into the form (or closed it); a stale form of this entry is not left behind
+      if (latest && was && oplEdit) { const p = opl.find(y => Number(y.pallet_id) === Number(oplEdit)); if (p) { oplEditVer = Number(p.row_version); oplForm = oplFormOf(p); } }
+      note = { level: "red", title: "NOT SAVED", text: latest ? `${x.message.replace(/\s*Refresh[^.]*\.?$/, "")} The latest figures are shown now: check them and save again if needed.` : x.message + (oplStale ? " The pallet list could not be read again: changes are paused until it is read again." : "") }; } }; }
+  note = { level: "red", title: "NOT SAVED", text: x.message + (oplStale ? " The pallet list could not be read again: changes are paused until it is read again." : "") };
+  return null;
+}
+async function oplDelete(pid) {
+  if (!detail || oplLocked()) return; const p = (opl || []).find(x => Number(x.pallet_id) === pid); if (!p) return;
+  // the first press captures the pallet and its version; the second deletes exactly that version
+  if (!(oplDel && Number(oplDel.id) === pid && Number(oplDel.v) === Number(p.row_version))) { const mine = { id: pid, v: Number(p.row_version) }; oplDel = mine; clearTimeout(oplDelTimer); oplDelTimer = setTimeout(() => { if (oplDel === mine) { oplDel = null; if (view === "pallets") render(); } }, 8000); render(); return; }
+  const dv = oplDel.v; oplDel = null; clearTimeout(oplDelTimer); const my = sess, id = Number(detail.shipment.shipment_id); gen++; busy = true; note = null; render();
+  try {
+    await oplTimed(rpc("fba_outbound_pallet_delete_v1", { p_pallet_id: pid, p_expected_version: dv }), OPL_T.mut); if (my !== sess) return;
+    if (Number(oplEdit) === pid) { oplEdit = null; oplEditVer = null; oplForm = null; }
+    note = { level: "green", text: `Pallet ${p.pallet_number} deleted.` };
+    await oplReread(id, my, "The list could not be read again: changes are paused until it is read again."); if (my !== sess) return;
+    if (!oplEdit) oplForm = null;
+  } catch (e) { if (my !== sess) return; const kind = oplKind(e);
+    if (kind === "unknown") { oplStale = true; note = { level: "amber", title: "NOT CONFIRMED", text: `No answer from the database (${e.message}). The pallet may have been deleted. Changes are paused until the list is read again (Read again).` }; }
+    else if (kind === "unconfirmed") { oplStale = true; oplEdit = null; oplEditVer = null; oplForm = null;
+      note = { level: "red", title: "COULD NOT CONFIRM", text: `Whether pallet ${p.pallet_number} was deleted could not be confirmed (${e.message}). Changes are paused until the list is read again.` };
+      await oplReread(id, my, "The pallet list could not be read again: press Read again."); }
+    else { let latest = false;
+      if (/changed by someone else|not on record|LOCKED/i.test(e.raw || e.message)) { latest = await oplReread(id, my, ""); if (my !== sess) return; }
+      note = { level: "red", title: "NOT DELETED", text: latest ? `${e.message.replace(/\s*Refresh[^.]*\.?$/, "")} The latest list is shown now.` : e.message + (oplStale ? " The pallet list could not be read again: changes are paused until it is read again." : "") }; } }
+  finally { if (my === sess) { if (oplNeedsReread) { oplNeedsReread = false; await oplReread(id, my, "The pallets could not be read again: press Read again."); } if (my === sess) { busy = false; render(); } } }
+}
+
 // ---------------------------------------------------------------- entry points for the portal page
 export function open(c) {
   ctx = c; closeRelabel(); closePc(); pcOnOpen(); gen++; sess++; view = "list"; ships = null; detail = null; look = {}; sel = null; ver = null; cfg = null; saved = null; note = null; busy = false; printBusy = false; staleDetail = false; choice = null; mix = null; boxSel = null; showBoxes = false;
+  opl = null; oplEdit = null; oplEditVer = null; oplDel = null; oplForm = null; oplStale = false; oplPend = null; oplNeedsReread = false; oplSeen = null;
   pending = readPending();
   render(); refresh();
   if (boundHost !== ctx.host) { boundHost = ctx.host; ctx.host.addEventListener("click", e => { if (!e.target.closest("input,select,textarea,button,a,label")) focusScan(); }); }
-  if (!storageBound) { storageBound = true; window.addEventListener("storage", e => { if (e.key === PENDING && ctx && !busy) { const had = pending; pending = readPending(); if (had && !(pending && pending.requestId === had.requestId)) settledElsewhere(had); else render(); } }); }
+  if (!storageBound) { storageBound = true; window.addEventListener("storage", e => { if (e.key === PENDING && ctx && !busy) { const had = pending; pending = readPending(); if (had && !(pending && pending.requestId === had.requestId)) settledElsewhere(had); else render(); }
+    // a pallet save kept or settled in another tab: this tab's pause and Retry follow it here
+    else if (e.key === null || String(e.key).startsWith(OPL_PFX)) oplStorage(e); }); }
+}
+// Another tab kept or settled a pallet save. Settled there (this user, this shipment): the pallets this tab shows may be out
+// of date, so the form is closed (its figures may be the pallet just saved there), changes are paused and the pallets are
+// read again; only a successful read that started after the settlement lifts the pause (gen: a read already on its way
+// counts for nothing; while this tab is saving, the read is done before it unlocks). Nothing is sent again from here.
+function oplStorage(e) {
+  if (!ctx || view !== "pallets" || !detail) return; const u = oplUser(); let had = null; try { had = e.oldValue ? JSON.parse(e.oldValue) : null; } catch (x) {}
+  const here = p => oplValid(p) && p.user === u && Number(p.shipmentId) === Number(detail.shipment.shipment_id);
+  if (!(e.key === null || (e.newValue == null && here(had)))) { if (!busy) { oplPend = oplReadPend(); render(); } return; }
+  oplCloseEditors();
+  note = { level: "amber", text: `The pallet save that had no answer${had && had.label ? ` (${had.label})` : ""} was settled in another tab of this browser. Nothing was sent again from here. The pallets are read again before any other change.` };
+  gen++; render(); if (busy) { oplNeedsReread = true; return; }
+  const my = sess, id = Number(detail.shipment.shipment_id), g = ++gen;
+  loadOpl(id).then(ok => { if (ok && my === sess && view === "pallets") { oplForm = null; render(); } }, er => { if (my === sess && g === gen && view === "pallets") { oplStale = true; note = { level: "red", text: `${note ? note.text + " " : ""}The pallets could not be read again (${er.message}): press Read again.` }; render(); } });
 }
 // Leaving the section: refused while a save or a reprint is being settled.
 export function leave() { return !busy; }
 export function close() { closeRelabel(); closePc(); gen++; sess++; busy = false; printBusy = false; clearTimeout(scanTimer); clearTimeout(mixTimer); clearTimeout(swallowTimer); if (ctx) ctx.host.replaceChildren(); document.getElementById("fbaPrintFrame")?.remove(); ctx = null; detail = null; ships = null; }
-export const _test = { state: () => ({ view, sel, ver, cfg, saved, pending, busy, note, lastPrint, choice, printCount, staleDetail, mix, boxSel, relabel: relabel ? { item: relabel.item, code: relabel.code } : null, pc: pc ? { item: pc.item, mode: pc.mode || "change", from: pc.from, reason: pc.reason, to: pc.to, sending: pc.sending, msg: pc.msg, pick: pc.pick } : null, pcPending: pcPending ? { requestId: pcPending.requestId, params: pcPending.params } : null }), scan: code => onScan(code), evaluate: () => evaluate(itemById(sel)) };
+export const _test = { opl: () => ({ opl, oplEdit, oplEditVer, oplDel, oplForm, oplPend: oplReadPend(), oplStale, oplNeedsReread, oplSettle, oplSeen, oplMine: oplMine() }),
+  oplDeadlines: (m, r) => { OPL_T.mut = Number(m) > 0 ? Number(m) : 30000; OPL_T.read = Number(r) > 0 ? Number(r) : 20000; return Object.assign({}, OPL_T); }, state: () => ({ view, sel, ver, cfg, saved, pending, busy, note, lastPrint, choice, printCount, staleDetail, mix, boxSel, relabel: relabel ? { item: relabel.item, code: relabel.code } : null, pc: pc ? { item: pc.item, mode: pc.mode || "change", from: pc.from, reason: pc.reason, to: pc.to, sending: pc.sending, msg: pc.msg, pick: pc.pick } : null, pcPending: pcPending ? { requestId: pcPending.requestId, params: pcPending.params } : null }), scan: code => onScan(code), evaluate: () => evaluate(itemById(sel)) };
