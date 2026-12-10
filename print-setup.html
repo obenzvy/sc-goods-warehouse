@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>SC Goods - direct printing set-up</title>
+<style>body{font:16px/1.45 Arial,Helvetica,sans-serif;margin:0;background:#f5f7fa;color:#1f2937}main{max-width:620px;margin:40px auto;background:#fff;border:1px solid #d8dee8;border-radius:10px;padding:22px 26px}
+h1{font-size:20px;margin:0 0 14px}.st{padding:10px 12px;border-radius:8px;border:1px solid #cbd5e1;background:#eef0f3;margin:8px 0}.good{background:#e7f5ec;border-color:#16733c;color:#0f5129;font-weight:700}.bad{background:#fdecea;border-color:#a43322;color:#7a1f12;font-weight:700}
+.muted{color:#53657a;font-size:14px}</style></head>
+<body><main><h1>SC Goods - direct printing set-up</h1>
+<div id="key" class="st">Checking this browser…</div><div id="qz" class="st">Checking QZ Tray…</div>
+<p id="help" class="muted"></p></main>
+<script type="module">
+// Opened by the SC Goods set-up file on a warehouse computer (with a one-time code after #setup=). This browser makes its
+// own signing key here, for this web address only; the set-up file's helper on this computer answers with a certificate.
+// Opened without that code, the page only shows how things stand. Nothing here prints.
+import { setUp, init, recheck } from "./fba-print.js";
+const $ = id => document.getElementById(id);
+const show = (id, text, cls) => { $(id).textContent = text; $(id).className = "st" + (cls ? " " + cls : ""); };
+function paint(s) {
+  show("key", s.phase === "off" ? "Direct printing: NOT set up in this browser" : "Direct printing: set up in this browser", s.phase === "off" ? "bad" : "good");
+  if (s.phase === "off") { show("qz", "QZ Tray: not asked (this browser is not set up)"); $("help").textContent = "Run the SC Goods direct printing set-up file on this computer. Printing with the print window works without it."; return; }
+  if (s.phase !== "ready") { show("qz", "QZ Tray: not running", "bad"); $("help").textContent = "Start QZ Tray (Start menu, QZ Tray), then reload this page."; return; }
+  show("qz", "QZ Tray: connected", "good");
+  $("help").textContent = "Done. Open FBA Packing: the printers are chosen there once (Change printers).";
+}
+const m = /^#setup=(\d{2,5})\.([0-9a-f]{64})$/.exec(location.hash);
+if (m) {
+  history.replaceState(null, "", location.pathname);
+  show("key", "Direct printing: setting up…");
+  setUp(m[1], m[2]).then(() => {
+    // "set up" is shown only once QZ Tray accepts a fresh connection signed with this browser's NEW key
+    show("key", "Direct printing: checking the new set-up…");
+    $("help").textContent = "QZ Tray is being restarted. This takes about half a minute.";
+    let tries = 0;
+    const fail = () => { show("key", "Direct printing: set-up did not finish", "bad"); show("qz", "QZ Tray did not accept this browser's new certificate (or is not running)", "bad");
+      $("help").textContent = "Close this page and run the SC Goods direct printing set-up file again. Printing with the print window keeps working."; };
+    // the first check waits for QZ Tray's restart, so the old QZ Tray is never asked about the new certificate
+    // a check that hangs counts as a failed try, so the page always ends with an answer
+    const wait = async () => { const s = await Promise.race([recheck(), new Promise(r => setTimeout(() => r({ phase: "stalled" }), window.SCG_TEST_SETUP_CHECK || 30000))]); if (s.phase === "ready") paint(s); else if (++tries >= (window.SCG_TEST_SETUP_TRIES || 25)) fail(); else setTimeout(wait, window.SCG_TEST_SETUP_STEP || 4000); };   // test values: developer tests only
+    setTimeout(wait, window.SCG_TEST_SETUP_STEP || 25000);
+  }, e => { show("key", "Direct printing: set-up did not finish", "bad"); $("help").textContent = "Set-up did not finish (" + (e && e.message || e) + "). Close this page and run the set-up file again."; });
+} else init().then(paint);
+document.documentElement.setAttribute("data-ready", "1");
+</script></body></html>

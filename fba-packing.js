@@ -6,6 +6,7 @@
 // (fba_pallet_change_v1), which corrects an existing deduction of a confirmed shipment list. Only fba_* functions are called. Labels are drawn by
 // fba-labels.js (kept separate from the packing logic) and need no Amazon request.
 const LIB = [new URL("./bwip-js-min.js", import.meta.url).href, new URL("./fba-labels.js", import.meta.url).href];
+const DP_SRC = new URL("./fba-print.js", import.meta.url).href;    // direct printing through QZ Tray (12/09)
 const PENDING = "scg.portal.fbaPendingSave.v2";   // one unanswered save per browser, whichever shipment or account
 const MAX_ITEM_LABELS = 2000;
 const esc = v => String(v ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
@@ -14,6 +15,8 @@ const plural = (n, one, many) => n === 1 ? one : (many || one + "s");
 
 let ctx = null, gen = 0, view = "list", ships = null, detail = null, look = {}, sel = null, ver = null, cfg = null, saved = null,
   note = null, busy = false, pending = null, libP = null, choice = null, scanTimer = null, lastPrint = null, styled = false, boundHost = null, sess = 0, printBusy = false, printCount = 0, staleDetail = false, storageBound = false, printSeq = 0, itemMsg = "", itemQty = null, mix = null, boxSel = null, showBoxes = false, workBase = null, warnLeft = null;
+let dpP = null, dpMod = null, dpOpen = false, dpMsg = "", dpWait = "", dpPick = null, lastWhy = "", againSeq = 0;
+const agains = new Map();                                          // Reprint buttons of direct prints that were not confirmed
 
 // ---------------------------------------------------------------- pure helpers (also used by the tests)
 // A whole number of 1 or more, or null.
@@ -144,9 +147,39 @@ async function loadDetail(id) {
 }
 
 // ---------------------------------------------------------------- printing
-// Opens the browser's print window with the labels, one per page, and answers once the window was opened (or says why
-// it was not). One print at a time. Nothing is ever recorded as printed.
+// Direct printing (12/09): when this browser was set up for it (fba-print.js), the labels go through QZ Tray to the
+// printer chosen for their kind and this answers only once Windows confirmed the job; a job that failed or was not
+// confirmed is an error marked direct, with the reason. Otherwise (not set up, QZ Tray not running, no printer chosen)
+// the print window opens exactly as before. Answers the number of labels. One print at a time.
+let lastUnsure = false;                       // the last direct print was NOT CONFIRMED: its Reprint asks first
+const dpError = (text, unsure) => { const e = new Error(text); e.direct = true; lastUnsure = !!unsure; return e; };
 function printLabels(kind, htmlList, my) {
+  if (printBusy) return Promise.reject(new Error("Another print is being opened. Wait for it, then try again."));
+  if (my !== sess) return Promise.reject(new Error("the packing section was closed"));
+  const token = ++printSeq; printBusy = token;
+  const release = () => { if (printBusy === token) printBusy = false; };
+  return dp().then(m => m ? m.route(kind) : { direct: false, why: "off" }).catch(() => ({ direct: false, why: "off" })).then(async r => {
+    if (!r.direct || my !== sess) { release(); const n = await windowLabels(kind, htmlList, my); lastWhy = r.why; return n; }   // the reason kept apart: lastPrint keeps its live shape
+    try {
+      const what = `${fmt(htmlList.length)} ${plural(htmlList.length, kind === "item" ? "FNSKU label" : "box label")}`;
+      if (r.refuse) throw dpError(`${what} NOT PRINTED: ${r.refuse}`);
+      const res = await dpMod.print(kind, htmlList, r.printer, window.FBALabels, t => { dpWait = t; dpDraw(); });
+      if (my !== sess) throw new Error("the packing section was closed");
+      if (res.kind !== "printed") throw dpError(res.text, res.kind === "unknown");
+      lastWhy = ""; printCount++; lastPrint = { kind, count: htmlList.length, size: kind === "item" ? "2.25 x 1.25 in" : "4 x 6 in", direct: r.printer };
+      return htmlList.length;
+    } finally { dpWait = ""; dpDraw(); release(); }
+  });
+}
+// How the last print went, for the result wording: printed by a named printer (Windows confirmed it), or the print window.
+const printedText = (n, what) => lastPrint && lastPrint.direct ? `Printed ${fmt(n)} ${what} on ${lastPrint.direct} (Windows confirmed the job)` : `Print window opened for ${fmt(n)} ${what}`;
+const fallbackText = () => !lastPrint || lastPrint.direct ? "" : ({ off: " Direct printing is not set up on this computer.", noqz: " QZ Tray is not running on this computer, so the print window was used.",
+  nochoice: ` No ${lastPrint.kind === "item" ? "FNSKU" : "box"} label printer is chosen for direct printing, so the print window was used.` })[lastWhy] || "";
+const againReg = fn => { const id = ++againSeq; agains.set(id, { fn, ask: lastUnsure }); return id; };
+const againHtml = id => ` <button data-fbaagain="${id}" class="primary">Reprint</button>`;
+// The browser's print window with the labels, one per page; answers once the window was opened (or says why it was not).
+// Nothing is ever recorded as printed. (The printing of every label before 12/09, unchanged.)
+function windowLabels(kind, htmlList, my) {
   if (printBusy) return Promise.reject(new Error("Another print is being opened. Wait for it, then try again."));
   if (my !== sess) return Promise.reject(new Error("the packing section was closed"));
   const token = ++printSeq; printBusy = token;
@@ -220,8 +253,38 @@ const afterPrintBad = r => r.changed.length > 0 || r.unchecked.length > 0;
 
 // ---------------------------------------------------------------- messages
 function say(level, text, title) { note = text ? { level, text, title } : null; const el = ctx && ctx.host.querySelector("#fbaNote"); if (el) el.innerHTML = noteHtml(); }
-const block = (level, title, text) => `<div class="fbaBlock fba-${level}" role="${level === "red" ? "alert" : "status"}">${title ? `<b>${esc(title)}</b> ` : ""}${esc(text)}</div>`;
-const noteHtml = () => note ? block(note.level, note.title, note.text) : "";
+const block = (level, title, text, extra) => `<div class="fbaBlock fba-${level}" role="${level === "red" ? "alert" : "status"}">${title ? `<b>${esc(title)}</b> ` : ""}${esc(text)}${extra || ""}</div>`;
+const noteHtml = () => note ? block(note.level, note.title, note.text, note.again ? againHtml(note.again) : "") : "";
+
+// ---------------------------------------------------------------- direct printing: one line in the shipment header (12/09)
+// Shown only on a computer set up for direct printing: the two printers in use and Change printers; the choice offers only
+// printers Windows reports ready and is remembered in this browser.
+function dp() { if (!dpP) dpP = import(DP_SRC).then(m => { dpMod = m; m.onChange(() => { if (!dpOpen) dpDraw(); }); m.init(); return m; }, () => null); return dpP; }
+const dpLink = (act, text) => `<button type="button" data-dp="${act}" style="background:none;border:0;padding:0 2px;color:#1769aa;text-decoration:underline;cursor:pointer;font:inherit">${text}</button>`;
+function dpHtml() {
+  const s = dpMod && dpMod.status();
+  if (!s || !s.phase || s.phase === "off") return "";
+  if (dpWait) return `<span class="muted">${esc(dpWait)}</span>`;
+  if (s.phase !== "ready") return `<span class="warn">Direct printing is off: QZ Tray is not running on this computer. Labels open in the print window.</span> ${dpLink("again", "Check again")}`;
+  if (dpOpen) {
+    const sel = (k, lab) => `<label style="margin:0;font-size:13px;display:inline">${lab} <select id="fbaDp_${k}"><option value="">Print window</option>${s[k].name && !s[k].choices.includes(s[k].name) ? `<option value="${esc(s[k].name)}"${(dpPick ? dpPick[k] : s[k].name) === s[k].name ? " selected" : ""}>${esc(s[k].name)} (not ready now)</option>` : ""}${s[k].choices.map(n => `<option value="${esc(n)}"${n === (dpPick ? dpPick[k] : s[k].name) ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>`;
+    return `${sel("item", "FNSKU labels")} ${sel("box", "Box labels")} <button type="button" data-dp="save" class="primary">Save</button> <button type="button" data-dp="cancel">Cancel</button>${dpMsg ? ` <span class="warn">${esc(dpMsg)}</span>` : ""}`;
+  }
+  const one = (k, lab) => { const p = s[k]; return `${lab}: ${!p.name ? `<span class="warn">print window (none chosen)</span>` : `<b>${esc(p.name)}</b>${p.facts && p.facts.bad ? ` <span class="warn">${esc(p.facts.word)}</span>` : ""}`}`; };
+  return `Printing directly · ${one("item", "FNSKU labels")} · ${one("box", "Box labels")} · ${dpLink("change", "Change printers")}`;
+}
+const dpDiv = () => { const h = dpHtml(); return `<div id="fbaDp" style="flex-basis:100%;font-size:13px${h ? "" : ";display:none"}">${h}</div>`; };
+function dpDraw() { const el = ctx && ctx.host.querySelector("#fbaDp"); if (!el) return; const h = dpHtml(); el.innerHTML = h; el.style.display = h ? "" : "none"; dpBind(el); }
+function dpBind(el) {
+  if (!el) return;
+  el.querySelectorAll("[data-dp]").forEach(b => b.addEventListener("click", () => {
+    if (busy || printBusy || !dpMod) return; const act = b.dataset.dp;
+    if (act === "cancel") { dpOpen = false; dpMsg = ""; dpPick = null; dpDraw(); return; }
+    if (act === "save") { const item = el.querySelector("#fbaDp_item").value, box = el.querySelector("#fbaDp_box").value, err = dpMod.choose(item, box); dpMsg = err; dpPick = err ? { item, box } : null; if (!err) dpOpen = false; dpDraw(); return; }   // a refused choice stays on screen to correct
+    dpMsg = ""; dpPick = null; dpWait = "Looking for QZ Tray and the printers…"; dpDraw();
+    dpMod.recheck().then(() => { dpWait = ""; if (act === "change") dpOpen = true; dpDraw(); });
+  }));
+}
 
 // ---------------------------------------------------------------- views
 function style() {
@@ -266,7 +329,7 @@ function locText(it) {
 function headHtml(back, backText) {
   const s = detail.shipment, items = itemsOf(), packed = items.reduce((a, i) => a + Number(i.packed_units), 0), exp = items.reduce((a, i) => a + Number(i.expected_units), 0);
   return `<div class="card fbaHead"><button id="fbaBack">${esc(backText)}</button><div><div class="id">${esc(s.amazon_shipment_id)}</div><div class="muted">${esc(s.shipment_name)} · Ship to ${esc(s.destination_code)}</div></div>
-    <div class="sp"></div><div><b>${fmt(packed)} of ${fmt(exp)} units packed</b> · ${fmt(items.filter(doneOf).length)} of ${fmt(items.length)} products complete</div><div class="pill" style="font-size:14px">${fmt(liveBoxes().length)} ${plural(liveBoxes().length, "box", "boxes")}</div><button id="fbaRefresh">Refresh</button></div>`;
+    <div class="sp"></div><div><b>${fmt(packed)} of ${fmt(exp)} units packed</b> · ${fmt(items.filter(doneOf).length)} of ${fmt(items.length)} products complete</div><div class="pill" style="font-size:14px">${fmt(liveBoxes().length)} ${plural(liveBoxes().length, "box", "boxes")}</div><button id="fbaRefresh">Refresh</button>${dpDiv()}</div>`;
 }
 const scanHtml = label => `<label for="fbaScan" style="font-size:16px">${esc(label)}</label><div class="fbaRow"><input id="fbaScan" class="fbaScan" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1"><button id="fbaCam" type="button">Use camera</button></div>
   <div class="fbaHint">The cursor is always in this field. Pull the scanner trigger: no mouse click and no Enter key.</div>`;
@@ -457,7 +520,7 @@ function cartonsHtml(it) {
   if (saved) {
     const s = saved, lines = s.cartons.map(k => `<div>${k.kind === "full" ? `${fmt(k.count)} identical ${plural(Number(k.count), "carton")} · ${fmt(k.units)} ${plural(Number(k.units), "unit")} each` : `1 partial carton · ${fmt(k.units)} ${plural(Number(k.units), "unit")}`} · ${esc(k.dims.map(Number).join(" × "))} in · ${esc(Number(k.wt))} lb</div>`).join("");
     return `<div class="card"><h3>Cartons saved</h3>${lines}<div class="fbaBlock fba-green">${fmt(s.numbers.length)} ${plural(s.numbers.length, "box", "boxes")} saved · Box ${esc(ranges(s.numbers))} · ${fmt(s.units)} ${plural(s.units, "unit")}</div>
-      <div id="fbaPrintMsg" style="margin-top:6px">${s.printed ? `The print window was opened for ${fmt(s.printed)} box ${plural(s.printed, "label")}. Collect ${plural(s.printed, "it", "them")} at the Rollo and check that ${s.printed === 1 ? "it" : "all " + fmt(s.printed)} came out. If one is missing or damaged, reprint it below.` : block("red", "", s.printError || "The labels could not be opened. Use Reprint below.")}</div>
+      <div id="fbaPrintMsg" style="margin-top:6px">${s.printed ? `${s.via ? `Printed ${fmt(s.printed)} box ${plural(s.printed, "label")} on ${esc(s.via)} (Windows confirmed the job).` : `The print window was opened for ${fmt(s.printed)} box ${plural(s.printed, "label")}.`} Collect ${plural(s.printed, "it", "them")} at the Rollo and check that ${s.printed === 1 ? "it" : "all " + fmt(s.printed)} came out. If one is missing or damaged, reprint it below.${esc(s.fallback || "")}` : block("red", "", s.printError || "The labels could not be opened. Use Reprint below.", s.again ? againHtml(s.again) : "")}</div>
       ${s.partial ? block("amber", "", s.partial) : ""}${warnOf(s) ? block("red", "", warnOf(s)) : ""}${remainingOf(it) && !staleDetail && !it.closed_short ? `<div class="fbaRow" style="margin-top:8px"><button id="fbaMore" class="primary">Pack more of this product</button><span class="muted">${fmt(remainingOf(it))} still to pack.</span></div>` : ""}</div>`;
   }
   const ev = evaluate(it);
@@ -815,6 +878,10 @@ function on(sel, ev, fn) { const el = ctx.host.querySelector(sel); if (el) el.ad
 function bind() {
   const h = ctx.host;
   on("#fbaRefresh", "click", () => { if (!busy) refresh(); });
+  h.querySelectorAll("[data-fbaagain]").forEach(b => b.addEventListener("click", () => { const a = agains.get(Number(b.dataset.fbaagain)); if (!a || busy || printBusy) return;
+    if (a.ask && !window.confirm("The earlier print may still come out.\n\nPress OK only if you looked at the printer and the Windows print queue and nothing more is coming. Otherwise press Cancel and wait.")) return;
+    a.fn(); }));
+  dpBind(h.querySelector("#fbaDp"));
   on("#fbaBack", "click", () => { if (busy) return;
     if (view === "mixed") { leaveMixed(); return; }
     if (view === "box") { if (boxSel && boxSel.mode !== "menu") { boxSel.mode = "menu"; boxSel.f = null; note = null; render(); return; } leaveBox(false); note = null; render(); return; }
@@ -985,8 +1052,8 @@ async function openItemLabels(it, n, tell) {
   try {
     const L = await libs(); if (my !== sess) return;
     await printLabels("item", Array(n).fill(L.itemLabel({ fnsku, title }).html), my); if (my !== sess) return;
-    tell(`<p>Print window opened for ${fmt(n)} item ${plural(n, "label")} (FNSKU ${esc(fnsku)}). Collect ${plural(n, "it", "them")} at the Zebra.</p>`);
-  } catch (e) { if (my === sess) tell(block("red", "", "The FNSKU labels could not be opened: " + e.message)); }
+    tell(`<p>${esc(printedText(n, `item ${plural(n, "label")}`))} (FNSKU ${esc(fnsku)}). Collect ${plural(n, "it", "them")} at the Zebra.${esc(fallbackText())}</p>`);
+  } catch (e) { if (my === sess) tell(e.direct ? block("red", "", e.message, againHtml(againReg(() => openItemLabels(it, n, tell)))) : block("red", "", "The FNSKU labels could not be opened: " + e.message)); }
   finally { if (my === sess) { busy = false; render(); } }
 }
 // Reprint: the same number and the same contents again, read from the database at that moment. A box whose printed
@@ -1011,10 +1078,12 @@ async function reprint(refs) {
     const fresh = want.map(w => liveBoxes().find(b => Number(b.box_id) === w.id && Number(b.box_number) === w.n));
     if (fresh.some(b => !b)) throw new Error("A box was changed or voided meanwhile. The list is refreshed; try again.");
     const count = await printBoxes(fresh, my); if (my !== sess) return;
-    const nums = fresh.map(b => Number(b.box_number)), opened = `Print window opened for ${fmt(count)} box ${plural(count, "label")} (Box ${ranges(nums)}).`;
+    const nums = fresh.map(b => Number(b.box_number)), opened = `${printedText(count, `box ${plural(count, "label")}`)} (Box ${ranges(nums)}).${fallbackText()}`;
     note = { level: "grey", text: opened + " Reprinting changes nothing in the shipment." };
     const r = await afterPrint(fresh, my, id);
     if (!r) return;
+    // the saved cartons card whose direct print was not confirmed: now printed, it says so (and no longer NOT PRINTED)
+    if (saved && saved.again && lastPrint && lastPrint.direct && saved.numbers.every(x => nums.includes(x))) { saved.printError = ""; saved.again = 0; saved.printed = count; saved.via = lastPrint.direct; saved.fallback = ""; }
     if (saved && saved.warn) {      // a label opened and checked now replaces the one the earlier warning was about
       const good = nums.filter(n => !r.changed.includes(n) && !r.unchecked.includes(n));
       saved.warn.changed = saved.warn.changed.filter(n => !good.includes(n)); saved.warn.unchecked = saved.warn.unchecked.filter(n => !good.includes(n));
@@ -1022,7 +1091,7 @@ async function reprint(refs) {
     clearWarn(warnLeft, nums.filter(n => !r.changed.includes(n) && !r.unchecked.includes(n)));
     if (afterPrintBad(r)) note = { level: "red", text: opened + afterPrintText(r) };
     else if (r.reissued.length) note = { level: "amber", text: opened + afterPrintText(r) };
-  } catch (e) { if (my === sess) note = { level: "red", text: "The label could not be reprinted: " + e.message }; }
+  } catch (e) { if (my === sess) note = e.direct ? { level: "red", text: e.message, again: againReg(() => reprint(refs)) } : { level: "red", text: "The label could not be reprinted: " + e.message }; }
   finally { if (my === sess) { busy = false; render(); } }
 }
 
@@ -1122,18 +1191,19 @@ async function send(req, my) {
     try {
       if (!mine.length) throw new Error("these boxes were changed since they were saved.");
       result.printed = await printBoxes(mine, my); if (my !== sess) return;
+      result.via = lastPrint && lastPrint.direct || ""; result.fallback = fallbackText();
       if (mine.length !== numbers.length) result.partial = `Some of these boxes were changed since they were saved: ${fmt(mine.length)} of ${fmt(numbers.length)} labels were opened.`;
       const r = await afterPrint(mine, my, req.shipmentId);
       if (!r) return;
       if (r.reissued.length) result.partial = ((result.partial || "") + afterPrintText({ reissued: r.reissued, changed: [], unchecked: [] })).trim();
       result.warn = { changed: r.changed.slice(), unchecked: r.unchecked.slice() };     // per box, so each is cleared by its own reprint
-    } catch (e) { result.printError = "The boxes are saved, but their labels could not be opened: " + e.message + " Use Reprint."; }
+    } catch (e) { result.printError = e.direct ? "The boxes are saved. " + e.message : "The boxes are saved, but their labels could not be opened: " + e.message + " Use Reprint."; if (e.direct && mine.length) result.again = againReg(() => reprint(mine)); }
     if (my !== sess) return;
   }
   dropPending(req.requestId); busy = false;
   if (detail && Number(detail.shipment.shipment_id) === req.shipmentId && view === "work" && Number(sel) === req.itemId && itemById(sel)) { saved = result; markWork(); note = null; render(); window.scrollTo(0, 0); return; }
   const warnText = warnOf(result);
-  note = result.printed ? { level: warnText ? "red" : result.partial ? "amber" : "green", text: `${fmt(numbers.length)} ${plural(numbers.length, "box", "boxes")} saved (Box ${ranges(numbers)}). The print window was opened for ${fmt(result.printed)} box ${plural(result.printed, "label")}.${result.partial ? " " + result.partial : ""}${warnText ? " " + warnText : ""}` } : { level: "red", text: result.printError };
+  note = result.printed ? { level: warnText ? "red" : result.partial ? "amber" : "green", text: `${fmt(numbers.length)} ${plural(numbers.length, "box", "boxes")} saved (Box ${ranges(numbers)}). ${result.via ? `Printed ${fmt(result.printed)} box ${plural(result.printed, "label")} on ${result.via} (Windows confirmed the job).` : `The print window was opened for ${fmt(result.printed)} box ${plural(result.printed, "label")}.`}${result.fallback}${result.partial ? " " + result.partial : ""}${warnText ? " " + warnText : ""}` } : { level: "red", text: result.printError, again: result.again };
   render();
 }
 async function checkPending() {
@@ -1470,9 +1540,10 @@ async function correctBox() {
       if (!fresh) throw new Error("the box was changed again meanwhile.");
       const count = await printBoxes([fresh], my); if (my !== sess) return;
       const ar = await afterPrint([fresh], my, shipId); if (!ar) return;
-      note = afterPrintBad(ar) ? { level: "red", text: `Box ${n} corrected. Print window opened for its replacement label.` + afterPrintText(ar) }
-        : { level: "amber", text: `Box ${n} corrected. Print window opened for ${count} replacement ${plural(count, "label")}: remove every old label from the box (also a separate contents label, if it had one) and put on the new ${plural(count, "one", "ones")}. The box number stays ${n}.` };
-    } catch (e) { if (my !== sess) return; note = { level: "red", text: `Box ${n} is corrected, but its replacement label could not be opened: ${e.message} The box is shown as "label out of date": reprint it.` }; }
+      note = afterPrintBad(ar) ? { level: "red", text: `Box ${n} corrected. ${lastPrint && lastPrint.direct ? "Its replacement label was printed on " + lastPrint.direct + "." : "Print window opened for its replacement label."}` + afterPrintText(ar) }
+        : { level: "amber", text: `Box ${n} corrected. ${printedText(count, `replacement ${plural(count, "label")}`)}: remove every old label from the box (also a separate contents label, if it had one) and put on the new ${plural(count, "one", "ones")}. The box number stays ${n}.${fallbackText()}` };
+    } catch (e) { if (my !== sess) return; note = e.direct ? { level: "red", text: `Box ${n} is corrected. ${e.message} The box is shown as "label out of date" until its new label is printed.`, again: fresh ? againReg(() => reprint([fresh])) : 0 }
+      : { level: "red", text: `Box ${n} is corrected, but its replacement label could not be opened: ${e.message} The box is shown as "label out of date": reprint it.` }; }
     leaveBox(true);
   } finally { if (my === sess) { busy = false; render(); } }
 }
@@ -1793,7 +1864,7 @@ async function oplDelete(pid) {
 export function open(c) {
   ctx = c; closeRelabel(); closePc(); pcOnOpen(); gen++; sess++; view = "list"; ships = null; detail = null; look = {}; sel = null; ver = null; cfg = null; saved = null; note = null; busy = false; printBusy = false; staleDetail = false; choice = null; mix = null; boxSel = null; showBoxes = false;
   opl = null; oplEdit = null; oplEditVer = null; oplDel = null; oplForm = null; oplStale = false; oplPend = null; oplNeedsReread = false; oplSeen = null;
-  pending = readPending();
+  pending = readPending(); agains.clear(); dpOpen = false; dpPick = null; dp();
   render(); refresh();
   if (boundHost !== ctx.host) { boundHost = ctx.host; ctx.host.addEventListener("click", e => { if (!e.target.closest("input,select,textarea,button,a,label")) focusScan(); }); }
   if (!storageBound) { storageBound = true; window.addEventListener("storage", e => { if (e.key === PENDING && ctx && !busy) { const had = pending; pending = readPending(); if (had && !(pending && pending.requestId === had.requestId)) settledElsewhere(had); else render(); }
@@ -1819,3 +1890,4 @@ export function leave() { return !busy; }
 export function close() { closeRelabel(); closePc(); gen++; sess++; busy = false; printBusy = false; clearTimeout(scanTimer); clearTimeout(mixTimer); clearTimeout(swallowTimer); if (ctx) ctx.host.replaceChildren(); document.getElementById("fbaPrintFrame")?.remove(); ctx = null; detail = null; ships = null; }
 export const _test = { opl: () => ({ opl, oplEdit, oplEditVer, oplDel, oplForm, oplPend: oplReadPend(), oplStale, oplNeedsReread, oplSettle, oplSeen, oplMine: oplMine() }),
   oplDeadlines: (m, r) => { OPL_T.mut = Number(m) > 0 ? Number(m) : 30000; OPL_T.read = Number(r) > 0 ? Number(r) : 20000; return Object.assign({}, OPL_T); }, state: () => ({ view, sel, ver, cfg, saved, pending, busy, note, lastPrint, choice, printCount, staleDetail, mix, boxSel, relabel: relabel ? { item: relabel.item, code: relabel.code } : null, pc: pc ? { item: pc.item, mode: pc.mode || "change", from: pc.from, reason: pc.reason, to: pc.to, sending: pc.sending, msg: pc.msg, pick: pc.pick } : null, pcPending: pcPending ? { requestId: pcPending.requestId, params: pcPending.params } : null }), scan: code => onScan(code), evaluate: () => evaluate(itemById(sel)) };
+_test.dp = () => ({ mod: dpMod, open: dpOpen, wait: dpWait });
