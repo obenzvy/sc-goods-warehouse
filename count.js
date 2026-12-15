@@ -37,6 +37,7 @@ const lineText = line => '<p>' + esc(line.title || 'Unrecognized product') +
   (line.casepack != null ? '<br><small class="muted">' + esc(line.casepack) + ' units/case' +
     (line.cases != null ? ' &middot; ' + esc(line.cases) + ' full cases &middot; ' + esc(line.loose) + ' loose units' : '') +
     '</small>' : '') + '</p>';
+const pending = line => line.typed?.trim() && !line.needsScan;
 
 let page = 'loading', uid, counter = '', audit = null, names = [], completed = [];
 let carry = read('rack'), draft = newDraft(carry), entry, changingRack = false, duplicate = false, busy = false;
@@ -111,7 +112,9 @@ function scanProducts() {
       '<div class="cols quantity">' + field('Full cases','cases-' + i,line.cases,numeric) +
       field('Loose units <span class="optional">(optional)</span>','loose-' + i,line.loose,numeric + ' placeholder="0"') +
       '</div>' : '';
-    return '<section class="card stack" aria-label="Product and quantities">' + scan + quantities +
+    const box = field('UPC or FNSKU','code-' + i,line.typed ?? line.code,
+      'autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"');
+    return '<section class="card stack" aria-label="Product and quantities">' + box + scan + quantities +
       (draft.lines.length > 1 ? button('Remove product','drop-line:' + i,'link') : '') + '</section>';
   }).join('') + button('Add another product','add-line','secondary wide');
 }
@@ -186,6 +189,7 @@ function show(target, fieldId) {
   searchSerial++;
   page = target;
   changingRack = false;
+  scanQueue = []; scanReset(); scanCount++;
   tell();
   render(fieldId);
 }
@@ -300,8 +304,9 @@ async function save() {
       }
       payload.unverified = draft.unverified;
     } else {
+      if (await lookupPending()) return;
       for (const line of draft.lines) {
-        const error = !line.code || line.needsScan ? 'Scan a UPC or FNSKU before submitting.' :
+        const error = !line.code || line.needsScan || line.typed != null ? 'Scan a UPC or FNSKU before submitting.' :
           !whole(line.casepack,1) ? 'Enter a positive whole casepack.' :
           !whole(line.cases) ? 'Enter the full cases you counted.' :
           line.loose && !whole(line.loose) ? 'Enter loose units as a whole number.' : '';
@@ -361,6 +366,11 @@ function search(query) {
 
 // Same camera lifecycle and pinned ZXing reader as the regular warehouse portal.
 let scanCtl = null, scanTarget, scanTicket = 0, scanReturnFocus;
+const SCAN = 8, PAUSE = 250;   // a handheld scan is 8+ keys, each within 250 ms of the last; nobody types that into a quantity
+let scanKeys = '', scanAt = 0, scanFrom = 0, scanHeld = [], scanQueue = [], scanGaps = [], scanCount = 0;
+let scanTrust = false, handActed = false, asking = '';
+const scanning = () => scanKeys.length > 0 && performance.now() - scanAt < PAUSE;
+const scanReset = () => { scanKeys = ''; scanHeld = []; scanGaps = []; };
 async function startScan(target, control) {
   const ticket = ++scanTicket;
   scanTarget = target;
@@ -408,26 +418,160 @@ function stopScan(restoreFocus = true) {
   scanReturnFocus = null;
 }
 
-async function gotScan(text,index) {
+async function gotScan(text,index,typed) {
   const ticket = scanTicket;
   const observation = draft;
+  const previous = draft.lines[index];
+  const before = previous.typed;
+  const stale = () => ticket !== scanTicket || draft !== observation || previous.typed !== before;
+  if (typed) previous.fresh = {};
+  asking = String(text ?? '');
   busy = true;
   try {
     const scan = await rpc('scan',{code:String(text ?? '').trim()});
-    if (ticket !== scanTicket || draft !== observation) return;
-    if (!scan) { unread(index); return; }
-    const previous = draft.lines[index];
+    while (scanning()) await new Promise(done => setTimeout(done,50));   // let a scan in progress finish
+    if (stale()) return;
+    if (!scan) {
+      unread(index);
+      if (typed && document.activeElement?.id === 'code-' + index) document.activeElement.select();
+      return;
+    }
     if (previous.code !== scan.code) {
       draft.lines[index] = {...blankLine(),code:scan.code,title:scan.product?.title,
-        [scan.type]:scan.code,casepack:whole(scan.product?.casepack,1) ? scan.product.casepack : ''};
-    } else previous.needsScan = false;
-    render('pack-' + index);
-  } catch { if (ticket === scanTicket) unread(index); }
-  finally { busy = false; }
+        [scan.type]:scan.code,casepack:whole(scan.product?.casepack,1) ? scan.product.casepack : '',...(typed && previous.fresh)};
+    } else { previous.needsScan = false; previous.typed = null; }
+    const active = document.activeElement;
+    const keep = typed && active?.tagName === 'INPUT' && active.id !== 'code-' + index && active;
+    renderKeep('pack-' + index,keep);
+  } catch {
+    if (stale()) return;
+    if (!typed) unread(index);
+    else {
+      tell('Could not look up the code. Try again.',true);
+      if (document.activeElement?.id === 'code-' + index) document.activeElement.select();
+    }
+  }
+  finally { busy = false; asking = ''; setTimeout(scanNext); }
+}
+
+function renderKeep(target, keep) {   // render, then put the cursor and selection back where staff were
+  render(keep ? keep.id : target);
+  if (keep) el(keep.id)?.setSelectionRange(keep.selectionStart,keep.selectionEnd);
+}
+
+async function lookupPending() {
+  const first = draft.lines.findIndex(pending);
+  if (first < 0) return false;
+  await gotScan(draft.lines[first].typed,first,true);
+  return true;
+}
+
+function typedScan(box) {
+  const match = /^code-(\d+)$/.exec(box.id);
+  const line = match && draft.lines[match[1]];
+  if (line && !busy && page === 'product' && !changingRack && pending(line)) {
+    tell();
+    gotScan(line.typed,Number(match[1]),true);
+  }
+}
+
+function scanUndo() {   // put each box the scan touched back as it was
+  for (const {box,value,start,end,line,name,old,bad,fresh} of scanHeld) {
+    box.value = value;
+    box.setSelectionRange(start,end);
+    line[name] = old;
+    if (name === 'typed') line.needsScan = bad;
+    if (line.fresh) name in fresh ? line.fresh[name] = fresh[name] : delete line.fresh[name];
+  }
+}
+
+function scanWipe() {   // keys of hand and scanner cannot be told apart: blank every number box the run touched
+  for (const {box,line,name} of scanHeld) if (name !== 'typed') {
+    const blank = name === 'loose' ? '?' : '';   // '?' blocks Submit; an empty loose count would save as 0
+    box.value = line[name] = blank;
+    if (line.fresh) line.fresh[name] = blank;
+  }
+}
+
+function scanKey(event) {   // true when the key was used up here
+  const box = event.target, key = event.key, now = event.timeStamp;
+  const slot = /^(quick-pack|pack|cases|loose)-(\d+)$/.exec(box.id) || busy && /^(code)-(\d+)$/.exec(box.id);
+  const number = slot && slot[1] !== 'code';
+  if (page !== 'product' || !slot || key === 'Shift' || key === 'CapsLock') return false;
+  if (number) handActed = true;
+  if (now - scanAt > PAUSE) scanReset();
+  if (key === 'Enter') {
+    const code = scanKeys.length >= SCAN && scanKeys;
+    const gaps = [...scanGaps].sort((a,b) => a - b), top = gaps[gaps.length - 1];
+    // uneven: a long gap (hand typing may be mixed in) or more than one box touched (a scanner never changes boxes)
+    const uneven = code && (scanHeld.length > 1 || top > 100 && top > 3 * gaps[gaps.length >> 1]);
+    if (uneven) scanWipe();
+    scanReset();
+    if (code) {
+      handActed = false;
+      if (draft.mode !== 'quick') { scanQueue.push({code,bad:uneven}); scanNext(); }
+    }
+    if (code || number) event.preventDefault();
+    return Boolean(code || number);
+  }
+  if (key.length !== 1 || event.repeat || event.ctrlKey || event.metaKey || event.altKey) {
+    scanReset();
+    return false;
+  }
+  if (!scanKeys) {
+    scanFrom = now;
+    scanTrust = !number && box.value !== '' && box.selectionStart === box.selectionEnd && box.value === asking;
+  } else scanGaps.push(now - scanAt);
+  scanKeys += key;
+  scanAt = now;
+  if (!number && !scanTrust && scanKeys.length >= SCAN && now - scanFrom > 60 * scanKeys.length) {   // slow: hand typing in the code box
+    scanReset();
+    return false;
+  }
+  if (!scanHeld.some(held => held.box === box)) {
+    const line = (slot[1] === 'quick-pack' ? draft.picked : draft.lines)[slot[2]];
+    const name = number ? slot[1].endsWith('pack') ? 'casepack' : slot[1] : 'typed';
+    scanHeld.push({box,value:box.value,start:box.selectionStart,end:box.selectionEnd,
+      line,name,old:line[name],bad:line.needsScan,fresh:{...line.fresh}});
+  }
+  if (scanKeys.length < SCAN) return false;
+  if (scanKeys.length === SCAN) scanCount++;
+  event.preventDefault();
+  scanUndo();
+  return true;
+}
+
+function scanNext() {   // next queued scan becomes the next product line
+  if (busy || changingRack || !scanQueue.length) return;
+  if (page !== 'product' || draft.mode === 'quick') return;
+  if (scanning()) { setTimeout(scanNext,50); return; }
+  let index = draft.lines.findIndex(line => !line.code && !line.typed?.trim());
+  if (index < 0) {
+    if (draft.lines.length >= 200) { scanQueue = []; return; }
+    index = draft.lines.push(blankLine()) - 1;
+  }
+  const {code,bad} = scanQueue.shift();
+  draft.lines[index].typed = code;
+  draft.lines[index].needsScan = false;
+  const active = document.activeElement;
+  const keep = handActed && active?.tagName === 'INPUT' && active;
+  renderKeep('code-' + index,keep);
+  const box = el('code-' + index);
+  if (!keep) box.setSelectionRange(code.length,code.length);   // Safari selects all on focus; the next scan would look like a correction
+  if (!bad) typedScan(box);
+  else {   // uneven scan: no lookup, a rescan replaces it
+    unread(index);
+    if (!keep) box.select();
+  }
 }
 
 async function act(action,control) {
   if (busy || scanTarget != null) return;
+  if (scanning()) {   // wait out a run; dropped if a scan is confirmed or the page changes meanwhile
+    const seen = scanCount;
+    setTimeout(() => scanCount === seen && act(action,control),50);
+    return;
+  }
   const [verb,arg] = action.split(':');
   stateSerial++;
   busy = true;
@@ -482,13 +626,13 @@ async function act(action,control) {
       case 'drop-pick': draft.picked.splice(Number(arg),1); render('search'); break;
       case 'unverified': draft.unverified = !draft.unverified; render(false); break;
       case 'add-line':
-        if (draft.lines.length < 200) { draft.lines.push(blankLine()); render(false); }
+        if (draft.lines.length < 200) { draft.lines.push(blankLine()); render(false); await lookupPending(); }
         break;
       case 'drop-line': draft.lines.splice(Number(arg),1); render(); break;
       case 'scan': startScan(Number(arg),control); break;
     }
   } catch (error) { tell(error.message || 'Try again.',true); }
-  finally { busy = false; }
+  finally { busy = false; setTimeout(scanNext); }
 }
 
 el('scanCancel').onclick = () => stopScan();
@@ -504,21 +648,34 @@ el('view').addEventListener('submit',event => {
   act(changingRack ? 'rack-done' : event.target.dataset.submit);
 });
 el('view').addEventListener('keydown',event => {
+  if (scanKey(event)) return;
   if (event.key === 'Enter' && event.target.id === 'rack-input') {
     event.preventDefault();
     act('rack-done');
   }
   if (event.key === 'Enter' && event.target.id === 'search') event.preventDefault();
+  if (event.key === 'Enter' && event.target.id.startsWith('code-')) { event.preventDefault(); typedScan(event.target); }
+});
+el('view').addEventListener('focusout',event => typedScan(event.target));
+document.addEventListener('mousedown',event => {
+  const id = document.activeElement?.id ?? '';
+  if (event.target.tagName === 'INPUT') handActed = true;
+  if ((id.startsWith('code-') || scanning() && /^(quick-pack|pack|cases|loose)-/.test(id)) && event.target.closest('button')) event.preventDefault();
 });
 el('view').addEventListener('input',event => {
   const {id,value} = event.target;
   if (id === 'pallet' || id === 'description') draft[id] = value;
   if (id === 'search') search(value);
-  const fieldMatch = /^(quick-pack|pack|cases|loose)-(\d+)$/.exec(id);
+  const fieldMatch = /^(quick-pack|pack|cases|loose|code)-(\d+)$/.exec(id);
   if (fieldMatch) {
     const [,field,index] = fieldMatch;
     const line = field === 'quick-pack' ? draft.picked[index] : draft.lines[index];
-    line[field.endsWith('pack') ? 'casepack' : field] = value;
+    if (field === 'code') { line.typed = value; line.needsScan = false; }
+    else {
+      const name = field.endsWith('pack') ? 'casepack' : field;
+      line[name] = value;
+      if (line.fresh) line.fresh[name] = value;
+    }
   }
 });
 
