@@ -70,7 +70,7 @@ function rackBlock() {
 
 function mainView() {
   return '<form class="stack" data-submit="pallet" novalidate>' + heading('Count a pallet') + rackBlock() +
-    field('Pallet number','pallet',draft.pallet,'inputmode="numeric" maxlength="10" autocomplete="off" placeholder="Enter pallet number"') +
+    field('Pallet number','pallet',draft.pallet,'inputmode="numeric" autocomplete="off" placeholder="Enter pallet number"') +
     '<div class="options">' + button('Mark this space empty','empty','secondary') +
     button('Record something else','other','secondary') + '</div>' +
     submit('Submit pallet number',changingRack || !draft.rack) +
