@@ -77,6 +77,11 @@ function mainView() {
     button('Change name','name','link') + '</div></form>';
 }
 
+function checkView() {
+  return heading('Double-check the pallet number') + '<p>You entered <strong>' + esc(draft.pallet) + '</strong></p>' +
+    button('Edit number','number-edit') + button('Keep as entered','number-keep','secondary wide');
+}
+
 function spaceView() {
   const copy = draft.kind === 'empty' ? '<p>This records only the space shown above.</p>' :
     field('What is in this space?','description',draft.description,'maxlength="120" placeholder="e.g. empty shipping boxes"');
@@ -158,7 +163,7 @@ function nameView() {
 }
 
 const views = {
-  main:mainView, product:productView, space:spaceView, completed:completedView, detail:detailView, name:nameView,
+  main:mainView, check:checkView, product:productView, space:spaceView, completed:completedView, detail:detailView, name:nameView,
   loading:() => heading('Opening the shared audit\u2026'),
   closed:() => heading('No count is open') + '<p class="muted">The Owner starts a warehouse count in V3.</p>' +
     button('Check again','refresh','secondary wide'),
@@ -249,22 +254,30 @@ function closed(result) {
 }
 
 async function palletStep() {
-  const value = draft.pallet.trim();
+  const value = String(draft.pallet).trim();
   if (!/^\d{1,10}$/.test(value) || Number(value) < 1 || Number(value) > 2147483647) {
     tell('Enter the pallet number from the label.',true);
     focus('pallet');
     return;
   }
-  const result = await rpc('pallet',{pallet:value});
+  const result = await rpc('pallet',{pallet:value,rack:draft.rack});
   if (closed(result)) return;
+  draft.pallet = Number(value);
+  draft.found = result;
+  if (result.check) show('check'); else await openPallet();
+}
+
+async function openPallet() {
+  const result = draft.found;
   if (result.existing) {
-    await openEntry(Number(value),true);
+    await openEntry(draft.pallet,true);
     return;
   }
-  draft.pallet = Number(value);
   draft.inSnapshot = result.in_snapshot;
   draft.mode = result.in_snapshot ? audit.mode : 'long';
   show('product',draft.mode === 'quick' ? 'search' : undefined);
+  scanQueue = draft.queued || [];
+  draft.queued = [];
 }
 
 async function openEntry(key, already = false) {
@@ -594,15 +607,24 @@ async function act(action,control) {
       case 'rack-change': changingRack = true; render('rack-input'); break;
       case 'rack-cancel': changingRack = false; render(page === 'main' ? 'pallet' : undefined); break;
       case 'rack-done': {
-        const result = await rpc('rack',{rack:el('rack-input').value});
+        const counting = page === 'product' && !draft.version;
+        const result = await rpc('rack',{rack:el('rack-input').value,pallet:counting ? String(draft.pallet) : undefined});
         if (closed(result)) break;
+        const moved = draft.rack !== result.rack;
         draft.rack = result.rack;
         if (!draft.version) rememberRack(result.rack);
         changingRack = false;
+        if (counting && moved && result.check) {
+          draft.queued = scanQueue;   // scanned while the rack was open; they wait for the product form
+          show('check');
+          break;
+        }
         render(page === 'main' ? 'pallet' : page === 'space' && draft.kind === 'other' ? 'description' : undefined);
         break;
       }
       case 'pallet': await palletStep(); break;
+      case 'number-edit': show('main','pallet'); break;
+      case 'number-keep': await openPallet(); break;
       case 'empty': case 'other':
         draft = {...newDraft(carry),kind:verb,id:crypto.randomUUID(),description:''};
         show('space',verb === 'other' ? 'description' : undefined);
