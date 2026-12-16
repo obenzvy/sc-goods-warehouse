@@ -27,7 +27,7 @@ const nextRack = rack => {
   return next ? match[1] + next : '';
 };
 const blankLine = () => ({code:'',casepack:'',cases:'',loose:''});
-const newDraft = rack => ({rack,pallet:'',kind:'pallet',mode:'',version:0,lines:[blankLine()],picked:[],unverified:false});
+const newDraft = rack => ({draft:crypto.randomUUID(),rack,pallet:'',kind:'pallet',mode:'',version:0,lines:[blankLine()],picked:[],unverified:false});
 const keyFor = row => row.kind === 'pallet' ? row.pallet : row.id;
 const labelFor = row => row.kind === 'pallet' ? 'Pallet ' + row.pallet :
   row.kind === 'empty' ? 'Empty space' : 'Something else';
@@ -40,6 +40,7 @@ const lineText = line => '<p>' + esc(line.title || 'Unrecognized product') +
 const pending = line => line.typed?.trim() && !line.needsScan;
 
 let page = 'loading', uid, counter = '', audit = null, names = [], completed = [];
+let newNumber = null;   // the corrected number being typed for a saved pallet
 let carry = read('rack'), draft = newDraft(carry), entry, changingRack = false, duplicate = false, busy = false;
 let stateSerial = 0, searchTimer, searchSerial = 0, catalog = [];
 const date = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'medium'});
@@ -78,8 +79,16 @@ function mainView() {
 }
 
 function checkView() {
-  return heading('Double-check the pallet number') + '<p>You entered <strong>' + esc(draft.pallet) + '</strong></p>' +
+  return heading('Double-check the pallet number') + '<p>You entered <strong>' + esc(newNumber ?? draft.pallet) + '</strong></p>' +
     button('Edit number','number-edit') + button('Keep as entered','number-keep','secondary wide');
+}
+
+function renumberView() {
+  return '<form class="stack" data-submit="renumber" novalidate>' + heading('Change pallet number') +
+    '<p>Saved as <strong>Pallet ' + esc(entry.pallet) + '</strong> &middot; ' + esc(entry.rack) + '</p>' +
+    field('Correct pallet number','new-number',newNumber,'inputmode="numeric" autocomplete="off" placeholder="Enter pallet number"') +
+    '<p class="muted">The rack, products and quantities stay as saved.</p>' +
+    submit('Submit') + button('Cancel','edit-cancel','link wide') + '</form>';
 }
 
 function spaceView() {
@@ -150,7 +159,8 @@ function detailView() {
       (entry.unverified ? '<p>Can&#39;t identify</p>' : '') :
       entry.description ? '<p>' + esc(entry.description) + '</p>' : '') +
     '<p class="muted">' + esc(entry.counter) + ' &middot; ' + esc(date.format(new Date(entry.saved_at))) + '</p></div>' +
-    button('Edit observation','edit','secondary wide') + button('Back to count','main','link wide');
+    button('Edit observation','edit','secondary wide') +
+    (entry.kind === 'pallet' ? button('Change pallet number','renumber-open','secondary wide') : '') + button('Back to count','main','link wide');
 }
 
 function nameView() {
@@ -163,7 +173,7 @@ function nameView() {
 }
 
 const views = {
-  main:mainView, check:checkView, product:productView, space:spaceView, completed:completedView, detail:detailView, name:nameView,
+  main:mainView, check:checkView, renumber:renumberView, product:productView, space:spaceView, completed:completedView, detail:detailView, name:nameView,
   loading:() => heading('Opening the shared audit\u2026'),
   closed:() => heading('No count is open') + '<p class="muted">The Owner starts a warehouse count in V3.</p>' +
     button('Check again','refresh','secondary wide'),
@@ -200,6 +210,7 @@ function show(target, fieldId) {
 }
 
 function main() {
+  newNumber = null;
   draft = newDraft(carry);
   show('main','pallet');
 }
@@ -253,13 +264,16 @@ function closed(result) {
   return true;
 }
 
+function palletNumber(typed, box) {
+  const value = String(typed ?? '').trim();
+  if (/^\d{1,10}$/.test(value) && Number(value) >= 1 && Number(value) <= 2147483647) return value;
+  tell('Enter the pallet number from the label.',true);
+  focus(box);
+}
+
 async function palletStep() {
-  const value = String(draft.pallet).trim();
-  if (!/^\d{1,10}$/.test(value) || Number(value) < 1 || Number(value) > 2147483647) {
-    tell('Enter the pallet number from the label.',true);
-    focus('pallet');
-    return;
-  }
+  const value = palletNumber(draft.pallet,'pallet');
+  if (!value) return;
   const result = await rpc('pallet',{pallet:value,rack:draft.rack});
   if (closed(result)) return;
   draft.pallet = Number(value);
@@ -283,8 +297,9 @@ async function openPallet() {
 async function openEntry(key, already = false) {
   const data = await rpc('entry',typeof key === 'number' ? {pallet:key} : {id:key});
   if (closed(data)) return;
-  if (!data) throw new Error('Could not open this observation. Try again.');
+  if (!data) throw new Error('This entry is no longer in the count.');
   entry = data;
+  newNumber = null;
   duplicate = already;
   show('detail');
 }
@@ -300,10 +315,38 @@ function edit() {
   }
 }
 
+async function renumber(confirmed = false) {
+  const value = palletNumber(newNumber,'new-number');
+  if (!value) return;
+  const to = Number(value);
+  if (to === entry.pallet) {
+    tell('Pallet ' + to + ' is already the saved number.',true);
+    return;
+  }
+  let result;
+  try { result = await rpc('renumber',{pallet:entry.pallet,saved_at:entry.saved_at,to:value,confirmed}); }
+  catch { tell('Save failed. Try again.',true); return; }
+  if (closed(result)) return;
+  if (result.status === 'check') { newNumber = to; show('check'); return; }
+  if (result.status === 'taken') {
+    if (page !== 'renumber') show('renumber','new-number');
+    tell('Pallet ' + to + ' is already in this count.',true);
+    return;
+  }
+  if (result.status === 'saved') {
+    try { await openEntry(to); } catch { main(); }
+    tell('Saved');
+    loadState().catch(() => {});
+    return;
+  }
+  await openEntry(entry.pallet);   // changed on another phone: show what is saved now
+  tell('Save failed. Open Change pallet number to try again.',true);
+}
+
 async function save() {
   const {kind,pallet,id,rack,version,description} = draft;
   const editing = version > 0;
-  const payload = {kind,pallet:kind === 'pallet' ? pallet : undefined,id,rack,version,description};
+  const payload = {kind,pallet:kind === 'pallet' ? pallet : undefined,draft:kind === 'pallet' ? draft.draft : undefined,id,rack,version,description};
   if (kind === 'pallet') {
     if (draft.mode === 'quick') {
       if (!draft.picked.length && !draft.unverified) {
@@ -339,6 +382,12 @@ async function save() {
   if (result.status === 'existing') {
     await openEntry(kind === 'pallet' ? pallet : id,!editing && kind === 'pallet');
     if (editing) tell('Save failed. Open Edit observation to try again.',true);
+    return;
+  }
+  if (result.status === 'corrected') {   // this form was saved before its answer got lost, then corrected elsewhere
+    main();
+    tell('This was already saved, then corrected. Check the Completed list.',true);
+    loadState().catch(() => {});
     return;
   }
   if (result.status !== 'saved') { tell('Save failed. Try again.',true); return; }
@@ -623,8 +672,10 @@ async function act(action,control) {
         break;
       }
       case 'pallet': await palletStep(); break;
-      case 'number-edit': show('main','pallet'); break;
-      case 'number-keep': await openPallet(); break;
+      case 'number-edit': if (newNumber != null) show('renumber','new-number'); else show('main','pallet'); break;
+      case 'number-keep': if (newNumber != null) await renumber(true); else await openPallet(); break;
+      case 'renumber-open': newNumber = ''; show('renumber','new-number'); break;
+      case 'renumber': await renumber(); break;
       case 'empty': case 'other':
         draft = {...newDraft(carry),kind:verb,id:crypto.randomUUID(),description:''};
         show('space',verb === 'other' ? 'description' : undefined);
@@ -638,7 +689,7 @@ async function act(action,control) {
       case 'completed': await loadState(); if (audit) show('completed'); break;
       case 'entry': await openEntry(/^\d+$/.test(arg) ? Number(arg) : arg); break;
       case 'edit': edit(); break;
-      case 'edit-cancel': show('detail'); break;
+      case 'edit-cancel': newNumber = null; show('detail'); break;
       case 'pick': {
         const item = catalog[Number(arg)];
         draft.picked.push({product_id:item.id,title:item.title,casepack:whole(item.casepack,1) ? item.casepack : ''});
@@ -687,6 +738,7 @@ document.addEventListener('mousedown',event => {
 el('view').addEventListener('input',event => {
   const {id,value} = event.target;
   if (id === 'pallet' || id === 'description') draft[id] = value;
+  if (id === 'new-number') newNumber = value;
   if (id === 'search') search(value);
   const fieldMatch = /^(quick-pack|pack|cases|loose|code)-(\d+)$/.exec(id);
   if (fieldMatch) {
