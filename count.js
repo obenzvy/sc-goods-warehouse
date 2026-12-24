@@ -26,6 +26,7 @@ const nextRack = rack => {
   const next = spaces[spaces.indexOf(match[2]) + 1];
   return next ? match[1] + next : '';
 };
+const standardRack = rack => /^[A-Z]-[0-9]{1,2}-[A-D]-[LR]$/.test(rack);
 const blankLine = () => ({code:'',casepack:'',cases:'',loose:''});
 const newDraft = rack => ({draft:crypto.randomUUID(),rack,pallet:'',kind:'pallet',mode:'',version:0,lines:[blankLine()],picked:[],unverified:false});
 const keyFor = row => row.kind === 'pallet' ? row.pallet : row.id;
@@ -43,6 +44,10 @@ let page = 'loading', uid, counter = '', audit = null, names = [], completed = [
 let newNumber = null;   // the corrected number being typed for a saved pallet
 let carry = read('rack'), draft = newDraft(carry), entry, changingRack = false, duplicate = false, busy = false;
 let stateSerial = 0, searchTimer, searchSerial = 0, catalog = [];
+// Location Only count: the save waiting on a check screen, the rack being checked, the rack staff chose to keep as typed.
+let held = null, checking = null, rackCheck = null, keptRack = '', emptyTry = null;
+let sent = null;   // Location Only: the pallet draft id last sent, with the number and rack that went under it
+const locationOnly = () => audit?.mode === 'location';
 const date = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'medium'});
 
 function tell(message = '', failure = false) {
@@ -60,7 +65,7 @@ async function rpc(action, data = {}) {
 function rackBlock() {
   if (changingRack) {
     return '<section class="card rack-edit stack">' +
-      field('Rack location','rack-input',draft.rack,'maxlength="9" autocomplete="off" autocapitalize="none" aria-describedby="rack-hint"') +
+      field('Rack location','rack-input',draft.rack,'maxlength="' + (locationOnly() ? 20 : 9) + '" autocomplete="off" autocapitalize="none" aria-describedby="rack-hint"') +
       '<p id="rack-hint" class="muted">For example, e1dl &rarr; E-1-D-L or a10al &rarr; A-10-A-L.</p>' +
       '<div class="row">' + button('Done','rack-done','secondary') + button('Cancel','rack-cancel','link') + '</div></section>';
   }
@@ -68,7 +73,28 @@ function rackBlock() {
     esc(draft.rack || 'Choose next rack') + '</strong></div>' + button('Change','rack-change','link') + '</section>';
 }
 
+function locationView() {
+  const off = changingRack || !draft.rack;
+  return '<form class="stack" data-submit="pallet" novalidate>' + heading('Location count') +
+    '<p class="muted">Rack and pallet number only.</p>' + rackBlock() +
+    field('Pallet number','pallet',draft.pallet,'inputmode="numeric" autocomplete="off" placeholder="Enter pallet number"') +
+    submit('Save pallet',off) + button('This space is empty','empty','secondary wide',off ? 'disabled' : '') +
+    '<div class="row">' + button('Change name','name','link') + '</div></form>';
+}
+
+function rackCheckView() {
+  return heading('Double-check the rack') + '<p>You entered <strong>' + esc(rackCheck.value.trim().toUpperCase()) +
+    '</strong></p><p class="muted">Racks look like E-1-D-L.</p>' +
+    button('Edit rack','rack-edit') + button('Keep as entered','rack-keep','secondary wide');
+}
+
+function relocateView() {
+  return '<form class="stack" data-submit="save" novalidate>' + heading('Edit observation') +
+    '<p><strong>Pallet ' + esc(draft.pallet) + '</strong></p>' + rackBlock() + submit('Submit',changingRack || !draft.rack) + cancelForm();
+}
+
 function mainView() {
+  if (locationOnly()) return locationView();
   return '<form class="stack" data-submit="pallet" novalidate>' + heading('Count a pallet') + rackBlock() +
     field('Pallet number','pallet',draft.pallet,'inputmode="numeric" autocomplete="off" placeholder="Enter pallet number"') +
     '<div class="options">' + button('Mark this space empty','empty','secondary') +
@@ -79,7 +105,10 @@ function mainView() {
 }
 
 function checkView() {
-  return heading('Double-check the pallet number') + '<p>You entered <strong>' + esc(newNumber ?? draft.pallet) + '</strong></p>' +
+  const again = newNumber == null && locationOnly() && checking?.status === 'check' && checking.what === 'again';
+  return heading(again ? 'This pallet number is already in the count' : 'Double-check the pallet number') +
+    '<p>You entered <strong>' + esc(newNumber ?? draft.pallet) + '</strong></p>' +
+    (again ? '<p class="muted">Saved earlier at ' + esc(checking.rack) + ' by ' + esc(checking.counter) + '.</p>' : '') +
     button('Edit number','number-edit') + button('Keep as entered','number-keep','secondary wide');
 }
 
@@ -87,7 +116,7 @@ function renumberView() {
   return '<form class="stack" data-submit="renumber" novalidate>' + heading('Change pallet number') +
     '<p>Saved as <strong>Pallet ' + esc(entry.pallet) + '</strong> &middot; ' + esc(entry.rack) + '</p>' +
     field('Correct pallet number','new-number',newNumber,'inputmode="numeric" autocomplete="off" placeholder="Enter pallet number"') +
-    '<p class="muted">The rack, products and quantities stay as saved.</p>' +
+    '<p class="muted">' + (locationOnly() ? 'The rack stays as saved.' : 'The rack, products and quantities stay as saved.') + '</p>' +
     submit('Submit') + button('Cancel','edit-cancel','link wide') + '</form>';
 }
 
@@ -173,7 +202,7 @@ function nameView() {
 }
 
 const views = {
-  main:mainView, check:checkView, renumber:renumberView, product:productView, space:spaceView, completed:completedView, detail:detailView, name:nameView,
+  rackcheck:rackCheckView, relocate:relocateView, main:mainView, check:checkView, renumber:renumberView, product:productView, space:spaceView, completed:completedView, detail:detailView, name:nameView,
   loading:() => heading('Opening the shared audit\u2026'),
   closed:() => heading('No count is open') + '<p class="muted">The Owner starts a warehouse count in V3.</p>' +
     button('Check again','refresh','secondary wide'),
@@ -304,8 +333,117 @@ async function openEntry(key, already = false) {
   show('detail');
 }
 
+// Location Only: one call saves; the database answers with a check when the entry looks like a typing mistake.
+async function saveLocation(payload) {
+  const {kind,pallet,id,rack,version} = payload, editing = version > 0;
+  // A draft id stands for one number at one rack: sending it again is only for a lost answer.
+  if (kind === 'pallet') {
+    const what = pallet + ' ' + rack;
+    if (sent?.draft === payload.draft && sent.what !== what) payload.draft = draft.draft = crypto.randomUUID();
+    sent = {draft:payload.draft,what};
+  }
+  held = payload;
+  let result;
+  try { result = await rpc('save',payload); }
+  catch { tell('Save failed. Try again.',true); return; }
+  if (closed(result)) return;
+  if (result.status === 'check') {
+    if (result.what === 'rack') {
+      rackCheck = {value:rack,from:editing ? kind === 'pallet' ? 'relocate' : 'space' : 'main',save:payload};
+      show('rackcheck');
+    } else {
+      checking = result;
+      newNumber = null;
+      show('check');
+    }
+    return;
+  }
+  // A new Empty "already there" under this phone's own id: an earlier try saved it and its answer was lost.
+  const own = result.status === 'existing' && kind === 'empty' && !editing;
+  if (result.status === 'existing' && !own) {
+    await openEntry(kind === 'pallet' ? pallet : id,!editing && kind === 'pallet');
+    if (editing) tell('Save failed. Open Edit observation to try again.',true);
+    return;
+  }
+  if (result.status === 'corrected') {
+    emptyTry = null;
+    main();
+    tell('This was already saved, then corrected. Check the Completed list.',true);
+    loadState().catch(() => {});
+    return;
+  }
+  if (result.status !== 'saved' && !own) { tell('Save failed. Try again.',true); return; }
+  if (kind === 'empty') emptyTry = null;
+  if (editing) {
+    try { await openEntry(kind === 'pallet' ? pallet : id); }
+    catch { main(); }
+    tell('Saved');
+  } else {
+    rememberRack(standardRack(rack) ? nextRack(rack) : '');
+    main();
+    tell(kind === 'pallet' ? 'Saved: pallet ' + pallet + ' at ' + rack : 'Saved: ' + rack + ' is empty');
+  }
+  loadState().catch(() => {});
+}
+
+async function saveLocationPallet() {
+  const value = palletNumber(draft.pallet,'pallet');
+  if (!value || !draft.rack) return;
+  draft.pallet = Number(value);
+  await saveLocation({kind:'pallet',pallet:draft.pallet,rack:draft.rack,draft:draft.draft,version:0,keep_rack:draft.rack === keptRack});
+}
+
+async function saveEmpty() {
+  if (changingRack || !draft.rack) return;
+  // The same id goes again after a lost answer, so one Empty is never recorded twice.
+  if (emptyTry?.rack !== draft.rack) emptyTry = {rack:draft.rack,id:crypto.randomUUID()};
+  await saveLocation({kind:'empty',id:emptyTry.id,rack:draft.rack,version:0,keep_rack:draft.rack === keptRack});
+}
+
+async function locationRack() {
+  const value = el('rack-input').value;
+  const result = await rpc('rack',{rack:value,keep:false});
+  if (closed(result)) return;
+  if (result.status === 'check') {
+    rackCheck = {value,from:page};
+    show('rackcheck');
+    return;
+  }
+  useRack(result,page);
+}
+
+function useRack(result,from) {
+  draft.rack = result.rack;
+  if (result.odd) keptRack = result.rack;
+  if (!draft.version) rememberRack(result.rack);
+  show(from,from === 'main' ? 'pallet' : undefined);
+}
+
+async function keepRack() {
+  const {value,from,save:payload} = rackCheck;
+  if (payload) {
+    keptRack = payload.rack;
+    await saveLocation({...payload,keep_rack:true});
+    return;
+  }
+  const result = await rpc('rack',{rack:value,keep:true});
+  if (!closed(result)) useRack({...result,odd:true},from);
+}
+
+function editRack() {
+  const {value,from} = rackCheck;
+  show(from);
+  changingRack = true;
+  render('rack-input');
+  el('rack-input').value = value;
+}
+
 function edit() {
   draft = {...newDraft(entry.rack),...entry};
+  if (locationOnly()) {
+    keptRack = entry.rack;   // accepted when it was saved
+    if (entry.kind === 'pallet') { show('relocate'); return; }
+  }
   if (entry.kind !== 'pallet') {
     show('space',entry.kind === 'other' ? 'description' : undefined);
   } else {
@@ -347,6 +485,7 @@ async function save() {
   const {kind,pallet,id,rack,version,description} = draft;
   const editing = version > 0;
   const payload = {kind,pallet:kind === 'pallet' ? pallet : undefined,draft:kind === 'pallet' ? draft.draft : undefined,id,rack,version,description};
+  if (locationOnly()) { await saveLocation({...payload,keep_rack:rack === keptRack}); return; }
   if (kind === 'pallet') {
     if (draft.mode === 'quick') {
       if (!draft.picked.length && !draft.unverified) {
@@ -656,6 +795,7 @@ async function act(action,control) {
       case 'rack-change': changingRack = true; render('rack-input'); break;
       case 'rack-cancel': changingRack = false; render(page === 'main' ? 'pallet' : undefined); break;
       case 'rack-done': {
+        if (locationOnly()) { await locationRack(); break; }
         const counting = page === 'product' && !draft.version;
         const result = await rpc('rack',{rack:el('rack-input').value,pallet:counting ? String(draft.pallet) : undefined});
         if (closed(result)) break;
@@ -671,12 +811,23 @@ async function act(action,control) {
         render(page === 'main' ? 'pallet' : page === 'space' && draft.kind === 'other' ? 'description' : undefined);
         break;
       }
-      case 'pallet': await palletStep(); break;
+      case 'pallet': if (locationOnly()) await saveLocationPallet(); else await palletStep(); break;
+      case 'rack-edit': editRack(); break;
+      case 'rack-keep': await keepRack(); break;
       case 'number-edit': if (newNumber != null) show('renumber','new-number'); else show('main','pallet'); break;
-      case 'number-keep': if (newNumber != null) await renumber(true); else await openPallet(); break;
+      case 'number-keep':
+        if (newNumber != null) await renumber(true);
+        else if (locationOnly()) {
+          // The first Keep is a new request; pressing it again after a lost answer is that same request.
+          if (!held.confirmed) draft.draft = crypto.randomUUID();
+          await saveLocation({...held,draft:draft.draft,confirmed:true});
+        }
+        else await openPallet();
+        break;
       case 'renumber-open': newNumber = ''; show('renumber','new-number'); break;
       case 'renumber': await renumber(); break;
       case 'empty': case 'other':
+        if (locationOnly()) { await saveEmpty(); break; }
         draft = {...newDraft(carry),kind:verb,id:crypto.randomUUID(),description:''};
         show('space',verb === 'other' ? 'description' : undefined);
         break;
