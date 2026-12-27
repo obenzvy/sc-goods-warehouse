@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Warehouse</title>
+<meta name="theme-color" content="#17365d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Warehouse">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <div class="sbar" id="sbar"></div>
+  <div class="views" id="views">
+    <section class="view scanv" id="v-scan">
+      <div class="shead"><b>SC Goods Warehouse</b></div>
+      <div class="sbody" id="sbody">
+        <div class="hbox" id="hbox"><span class="hl">Barcode scanner</span><span class="hv" id="hv"><i></i>Ready</span></div>
+        <button type="button" class="cambtn" id="camBtn"></button>
+        <div class="vf" id="vf"><video id="scanVideo" playsinline muted></video><div class="shade"></div><div class="aim" id="aim"><i></i><i></i><i></i><i></i><b></b></div><p class="vmsg" id="vmsg"></p></div>
+        <div class="res empty" id="res" role="status"></div>
+        <div class="uslot" id="uslot"></div>
+      </div>
+    </section>
+    <section class="view pv" id="v-name">
+      <header><b>SC Goods Warehouse</b></header>
+      <div class="wrap"><form class="card" id="nameForm"><label for="nameBox">Your name</label><input id="nameBox" maxlength="40" autocomplete="name"><button type="submit">Continue</button></form></div>
+    </section>
+  </div>
+  <nav class="tabs" id="tabs" hidden>
+      <button type="button" class="tab" data-tab="scan"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7.5V5a2 2 0 0 1 2-2h2.5M16.5 3H19a2 2 0 0 1 2 2v2.5M21 16.5V19a2 2 0 0 1-2 2h-2.5M7.5 21H5a2 2 0 0 1-2-2v-2.5"/><path d="M7 8v8M10.3 8v8M13.6 8v8M17 8v8"/></svg></span>Scan</button>
+      <button type="button" class="tab" data-tab="pallets"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="3.5" width="7" height="7" rx="1"/><rect x="13" y="3.5" width="7" height="7" rx="1"/><rect x="4" y="12" width="16" height="5" rx="1"/><path d="M3 20.5h18M6 17v3.5M12 17v3.5M18 17v3.5"/></svg></span>Pallets</button>
+      <button type="button" class="tab" data-tab="packing"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8M7.5 5.5l9 5"/></svg></span>Packing</button>
+      <button type="button" class="tab" data-tab="count"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.8h6V4M8.8 12.5l2.3 2.3 4.3-4.6"/></svg></span>Count</button>
+    </nav>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

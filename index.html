@@ -26,6 +26,13 @@ body.owner th:nth-child(1),body.owner td:nth-child(1){width:4%}body.owner th:nth
     #scanBox{position:fixed;inset:0;background:#000;z-index:40;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}#scanBox.open{display:flex}#scanBox video{width:100%;max-width:640px;max-height:70vh;object-fit:cover;border-radius:8px}#scanMsg{color:#fff;margin:0;text-align:center}
     @media(max-width:700px){.tablewrap{display:none}.cards{display:flex;flex-direction:column;gap:10px}#exportBtn{display:none}input,select,button{font-size:16px}.toolbar button,.toolbar input{padding:12px}.pcard button{min-height:44px}.modal{padding:0}.modalbox{max-height:100vh;height:100vh;border-radius:0}}
     @media(max-width:900px){.grid,.grid2{grid-template-columns:1fr}.wrap{padding:10px}.toolbar{flex-wrap:wrap}.toolbar input{min-width:100%}}
+    /* Pallet History window: the current spot, the Show moves switch, one list */
+    .hspot{border:1px solid var(--line);border-radius:12px;padding:13px 14px 12px}.hspot .hs{font-size:30px;font-weight:700;line-height:1.1;color:#17365d;letter-spacing:-.3px}.hspot .ht{margin:6px 0 2px;font-size:15px}
+    label.hsw{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0;padding:8px 4px;font-size:16px;font-weight:700;color:#1f2937;cursor:pointer;user-select:none;-webkit-user-select:none;position:relative}.hsw input{position:absolute;opacity:0;width:1px;height:1px;padding:0;margin:0;pointer-events:none}
+    .hsw i{width:51px;height:31px;flex:none;border-radius:16px;background:#cbd5e1;position:relative;transition:background-color .2s}.hsw i::after{content:"";position:absolute;left:3px;top:3px;width:25px;height:25px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0004;transition:transform .2s}.hsw input:checked+i{background:#1769aa}.hsw input:checked+i::after{transform:translateX(20px)}.hsw input:focus-visible+i{outline:2px solid #17365d;outline-offset:2px}
+    .hlist{border:1px solid var(--line);border-radius:12px}.hrow{padding:11px 14px 10px;border-top:1px solid #edf0f4}.hrow:first-child{border-top:0}.hrow .hw{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:16px}.hrow .hw b{color:#17365d;min-width:0;overflow-wrap:anywhere}.hrow .hq{font-weight:700;white-space:nowrap;color:#1f2937}.hrow .hq.plus{color:#16733c}.hrow.mv .hw b{font-weight:400;color:#1f2937}.hrow .hd{margin-top:2px;font-size:13px;color:var(--muted)}
+    /* Inside the Warehouse app (app.html) the tabs at the bottom do the navigation */
+    body.inApp #navBox,body.inAppPacking #palletsView{display:none!important}
   </style>
 </head>
 <body>
@@ -104,6 +111,9 @@ const SUPABASE_URL="https://szgmxhfnajerpoxqutbk.supabase.co";
 const SUPABASE_KEY="sb_publishable_VAfTygDeLYFs5GPautNYzw_wawiklS4";
 const sb=createClient(SUPABASE_URL,SUPABASE_KEY);
 const PORTAL_URL="https://obenzvy.github.io/sc-goods-warehouse/";
+// Shown inside a tab of the Warehouse app (app.html): "pallets" or "packing". Opened on its own: "".
+const APP=/^(pallets|packing)$/.exec(new URLSearchParams(location.search).get("app")||"")?.[1]||"";
+if(APP){document.body.classList.add("inApp");if(APP==="packing")document.body.classList.add("inAppPacking")}
 const $=s=>document.querySelector(s); let role=null,selectedProduct=null,current=[],sortKey="pallet_number",sortDir=-1,viewMode="active";
 const esc=v=>String(v??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 const money=v=>v==null||v===""?"—":Number(v).toLocaleString(undefined,{style:"currency",currency:"USD"});
@@ -233,7 +243,7 @@ function updateSortIndicators(){
     if(s)s.textContent=th.dataset.sort===sortKey?(sortDir===1?"▲":"▼"):"";
   });
 }
-const close=id=>$("#"+id).classList.remove("open");document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>close(b.dataset.close));
+const close=id=>{$("#"+id).classList.remove("open");if(id==="simpleModal"){histNo++;histPid=null;if(histDue){histDue=false;if(role&&!ownerEd)load($("#search").value)}}};document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>close(b.dataset.close));
 async function getRole(){const {data,error}=await sb.rpc("get_my_role");if(error)throw error;return data}
 // A failed role check is a temporary problem, not "no role": the session is kept, but nothing Owner-only stays on screen until the
 // database confirms the role again. The page says so and retries by itself. The role is read again when the page is returned to
@@ -245,7 +255,7 @@ async function enter(){const {data:{session}}=await sb.auth.getSession();if(!ses
   clearTimeout(roleTimer);$("#roleCheck").classList.add("hide");
   $("#navBox").classList.toggle("hide",!role);
   if(!role){$("#unassigned").classList.remove("hide");$("#addBtn").disabled=true;$("#search").disabled=true;return}
-  $("#unassigned").classList.add("hide");$("#addBtn").disabled=false;$("#search").disabled=false;document.body.classList.toggle("owner",role==="owner");$("#roleBadge").textContent=role.toUpperCase();await load("")}
+  $("#unassigned").classList.add("hide");$("#addBtn").disabled=false;$("#search").disabled=false;document.body.classList.toggle("owner",role==="owner");$("#roleBadge").textContent=role.toUpperCase();if(APP==="packing"){$("#navFba").onclick();return}await load("")}
 async function returned(){if(document.visibilityState!=="visible")return;if(roleUnknown){enter();return}if(!role)return;try{const now=await getRole();if(now!==role)location.reload()}catch(e){lockView()}}
 document.addEventListener("visibilitychange",returned);window.addEventListener("online",returned);
 sb.auth.onAuthStateChange((ev,s)=>{setTimeout(()=>{if(ev==="SIGNED_OUT"||(userId&&s&&s.user&&s.user.id!==userId)){location.reload();return}if(ev==="TOKEN_REFRESHED")returned()},0)});
@@ -253,7 +263,7 @@ $("#roleRetry").onclick=()=>enter();
 $("#signin").onclick=async()=>{const {error}=await sb.auth.signInWithPassword({email:$("#email").value.trim(),password:$("#password").value});$("#authMsg").textContent=error?error.message:"";if(!error)enter()}
 $("#signup").onclick=async()=>{const email=$("#email").value.trim();const password=$("#password").value;const {error}=await sb.auth.signUp({email,password,options:{emailRedirectTo:PORTAL_URL}});$("#authMsg").textContent=error?error.message:"Account created. Check your email and click the confirmation link. It will return you to this warehouse portal."}
 $("#resend").onclick=async()=>{const email=$("#email").value.trim();if(!email){$("#authMsg").textContent="Enter your email first.";return}const {error}=await sb.auth.resend({type:"signup",email,options:{emailRedirectTo:PORTAL_URL}});$("#authMsg").textContent=error?error.message:"Confirmation email resent. Use the newest email; older confirmation links can expire."}
-$("#logout").onclick=async()=>{await sb.auth.signOut();location.reload()}
+$("#logout").onclick=async()=>{await sb.auth.signOut({scope:'local'});location.reload()}
 let loadSeq=0;
 // The view (Active/Archived) changes only together with the rows that belong to it.
 async function load(q,view=viewMode){
@@ -793,8 +803,8 @@ function printLabel(r){
   w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Pallet ${esc(num)}</title>
 <style>@page{size:4in 6in;margin:0}html,body{margin:0}body{width:4in;height:6in;font-family:Arial,sans-serif;color:#000}
 .l{box-sizing:border-box;width:4in;height:6in;padding:.25in;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center}
-.k{font-size:.2in;letter-spacing:.04in}.n{font-weight:700;font-size:${big};line-height:1}.loc{font-weight:700;font-size:.5in}.p{font-size:.17in;max-height:.5in;overflow:hidden}.d{font-size:.14in}svg{width:3.3in;height:1.15in}</style></head>
-<body><div class="l"><div class="k">PALLET</div><div class="n">${esc(num)}</div><svg id="bc"></svg><div class="loc">${esc(r.location||"")}</div><div class="p">${esc(product)}</div><div class="d">Printed ${esc(new Date().toLocaleDateString())}</div></div>
+.k{font-size:.2in;letter-spacing:.04in}.n{font-weight:700;font-size:${big};line-height:1}.p{font-size:.17in;max-height:.5in;overflow:hidden}.d{font-size:.14in}svg{width:3.3in;height:1.15in}</style></head>
+<body><div class="l"><div class="k">PALLET</div><div class="n">${esc(num)}</div><svg id="bc"></svg><div class="p">${esc(product)}</div><div class="d">Printed ${esc(new Date().toLocaleDateString())}</div></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js"><\/script>
 <script>try{JsBarcode("#bc",${JSON.stringify(num)},{format:"CODE128",displayValue:false,margin:0,height:110,width:3});}catch(e){document.getElementById("bc").outerHTML="<b>Barcode could not be drawn. Reload to retry.</b>"}window.onafterprint=()=>window.close();setTimeout(()=>window.print(),300);<\/script></body></html>`);
   w.document.close();
@@ -841,7 +851,32 @@ function duplicateLine(id,title){
   };
 }
 async function reactivate(pid,lid,title,row){const r=row||current.find(x=>Number(x.line_id)===Number(lid));if(!r)return;const onActive=r.pallet_status==="active";const loc=onActive?(r.location||""):prompt("Current location for "+title,r.location||"");if(!onActive&&(!loc||!loc.trim()))return;const cases=askWhole("Cases found",0);if(cases==null)return;const cp=askWhole("Casepack",1,r.casepack);if(cp==null)return;const {error}=await sb.rpc("reactivate_pallet_line_v2",{p_pallet_id:Number(pid),p_line_id:Number(lid),p_expected_version:r.row_version,p_new_location:loc,p_cases:cases,p_casepack:cp});if(error){alert(error.message);if(String(error.message).includes(STALE))load($("#search").value)}else load($("#search").value)}
-async function history(pid){const gen=authGen,{data,error}=await sb.rpc("get_pallet_history_v2",{p_pallet_id:Number(pid)});if(gen!==authGen)return;$("#smTitle").textContent="Pallet History";$("#smBody").innerHTML=error?esc(error.message):(data||[]).map(x=>`<div class="card"><b>${new Date(x.created_at).toLocaleString()}</b><div class="muted">${esc(x.actor_role||"")}</div><p>${esc(x.summary||"Updated.")}</p></div>`).join("")||'<p class="muted">No history yet.</p>';$("#simpleModal").classList.add("open")}
+// Pallet History: where the pallet is now, then one list. Only changes of the stock are in it; rack moves and all other changes join while Show moves is on (off at each opening).
+const HIST_MAIN=["in","out","fix","status"];let histPid=null,histDue=false,histNo=0;
+function historyWhen(v){
+  const d=new Date(v),n=new Date(),time=d.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
+  if(d.toDateString()===n.toDateString())return time;
+  if(d.getFullYear()===n.getFullYear())return d.toLocaleDateString("en-US",{month:"short",day:"numeric"})+", "+time;
+  return d.toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"});
+}
+function historyRow(h){
+  const qty=h.qty==null?null:Number(h.qty);
+  return `<div class="hrow${h.kind==="move"?" mv":""}"><div class="hw"><b>${esc(h.what)}</b>${qty==null?"":`<span class="hq${qty>0?" plus":""}">${qty>0?"+":qty<0?"\u2212":""}${fmt(Math.abs(qty))} units</span>`}</div><div class="hd">${[h.sub,h.who,historyWhen(h.at)].filter(Boolean).map(esc).join(" \u00b7 ")}</div></div>`;
+}
+async function history(pid,again){
+  const gen=authGen,no=++histNo,{data,error}=await sb.rpc("pallet_history_v3",{p_pallet_id:Number(pid)});if(gen!==authGen||no!==histNo)return;   // only the newest request is drawn; closing ends them all
+  const moves=again&&$("#hMoves")?.checked;histPid=pid;
+  $("#smTitle").textContent="Pallet History";
+  if(error||!data)$("#smBody").innerHTML=esc(error?error.message:"No history yet.");
+  else{
+    const p=data.pallet,rows=data.rows||[],size=[p.cases==null?"":`${fmt(p.cases)} cases${p.casepack==null?"":` \u00d7 ${fmt(p.casepack)}`}`,`<b>${fmt(p.units)} units</b>`].filter(Boolean).join(" \u00b7 ");
+    $("#smBody").innerHTML=`<div class="hspot"><div class="hs">#${esc(p.number)} \u00b7 ${esc(p.status!=="active"?"Archived":p.rack||"Down")}</div><div class="ht">${esc(p.title)}</div><div class="muted">${size}</div></div>
+    <label class="hsw"><span>Show moves</span><input type="checkbox" id="hMoves"${moves?" checked":""}><i></i></label><div class="hlist" id="hList"></div>`;
+    const draw=()=>{$("#hList").innerHTML=rows.filter(h=>HIST_MAIN.includes(h.kind)||$("#hMoves").checked).map(historyRow).join("")||'<p class="muted" style="margin:12px 14px">No changes yet.</p>'};
+    $("#hMoves").onchange=draw;draw();
+  }
+  $("#simpleModal").classList.add("open");
+}
 // ---- FBA Packing section (Stage 4a). Separate file fba-packing.js; labels in fba-labels.js.
 let fbaMod=null,section="pallets",navGen=0;
 function showSection(name){section=name;$("#palletsView").classList.toggle("hide",name!=="pallets");$("#fbaView").classList.toggle("hide",name==="pallets");$("#navPallets").classList.toggle("primary",name==="pallets");$("#navFba").classList.toggle("primary",name!=="pallets")}
@@ -854,8 +889,11 @@ $("#navFba").onclick=async()=>{
   try{
     if(!fbaMod){host.innerHTML='<p class="muted">Loading\u2026</p>';const m=await import("./fba-packing.js");fbaMod=m;if(gen!==authGen||nav!==navGen)return}
     section="fba";fbaMod.open({sb,host,userId:()=>userId,scanCamera:cb=>startScan(cb)});
-  }catch(e){if(gen!==authGen||nav!==navGen)return;section="fbaError";host.innerHTML=`<p class="warn">FBA Packing could not be loaded (${esc(e&&e.message||e)}). Check the connection and press FBA Packing again.</p>`}
+  }catch(e){if(gen!==authGen||nav!==navGen)return;section="fbaError";if(APP){host.innerHTML='<p class="warn">FBA Packing could not be loaded. Check the connection.</p><button type="button">Try again</button>';host.querySelector("button").onclick=()=>location.reload();return}host.innerHTML=`<p class="warn">FBA Packing could not be loaded (${esc(e&&e.message||e)}). Check the connection and press FBA Packing again.</p>`}
 };
+// The app calls this when the Pallets tab is opened after scans were saved: the same search and place, with the new racks.
+// An open History window reads its rows again, and the list follows when it closes.
+if(APP==="pallets")window.scgRefresh=()=>{if(role&&histPid!=null){histDue=true;history(histPid,true);return}if(role&&!ownerEd&&!document.querySelector(".modal.open"))load($("#search").value)};
 enter();
 </script>
 </body></html>

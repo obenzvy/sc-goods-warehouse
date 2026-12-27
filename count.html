@@ -24,9 +24,12 @@ button,input,select{font:inherit}button{cursor:pointer;touch-action:manipulation
 .scan-summary small{display:block}.quantity label{min-width:0}.optional{font-weight:500}
 #message:empty{display:none}#message:not(.warn){font-weight:800;border:1px solid #cbdfcf}
 #scanBox{position:fixed;inset:0;background:#000;z-index:40;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}#scanBox.open{display:flex}#scanBox video{width:100%;max-width:640px;max-height:70vh;object-fit:cover;border-radius:8px}#scanMsg{color:#fff;margin:0;text-align:center}
+/* Inside the Warehouse app (app.html) the tabs at the bottom do the navigation */
+.inApp a[href="index.html"]{display:none!important}
 </style>
 </head>
 <body>
+<script>if(new URLSearchParams(location.search).get("app")==="1")document.body.classList.add("inApp")</script>
 <div class="phone">
   <header class="bar">
     <div class="brand"><span class="mark" aria-hidden="true">▤</span><div><h1>Warehouse Count</h1><span class="live">● Shared audit</span></div></div>
