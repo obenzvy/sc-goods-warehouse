@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KCLJIjNN/WboSyBSmlHkB9eCZI5ez0nLk1K6iQwpj9o=' blob:; style-src 'unsafe-inline'; connect-src https://szgmxhfnajerpoxqutbk.supabase.co; img-src data: https://m.media-amazon.com; media-src blob: mediastream:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-MsoD3K4Y8X2mYJRpZQh5qp4CalRJBLJOR/AkWMFhiXY=' blob:; style-src 'unsafe-inline'; connect-src https://szgmxhfnajerpoxqutbk.supabase.co; img-src data: https://m.media-amazon.com; media-src blob: mediastream:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>SC Goods V3</title>
@@ -104,6 +104,12 @@ input,select{font:inherit;color:inherit}
 .sortrow select{flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:#fff;font-size:13px}
 .sortrow button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 10px;font-size:13px}
 .links a{color:var(--brand);font-weight:650}
+/* inside the Warehouse app: the four sections sit under the title bar */
+.app.inapp .top{padding-top:10px}
+.app.inapp .tabs{border-top:0;border-bottom:1px solid var(--line);padding-bottom:0}
+.app.inapp .tabs button{padding:11px 0 12px}
+.app.inapp .tabs button.on{box-shadow:inset 0 -2px 0 var(--brand)}
+.app.inapp:has(#q) #fresh{display:none}
 .app.frozen #tabs,.app.frozen #back,.app.frozen #signout,.app.frozen #fresh{display:none!important}
 </style>
 </head>
@@ -112,7 +118,7 @@ input,select{font:inherit;color:inherit}
  <div class="top"><button class="back" id="back" type="button" hidden>&lsaquo; Back</button><h2 id="title">SC Goods V3</h2><button class="out" id="signout" type="button" hidden>Sign out</button></div>
  <div class="fresh" id="fresh" hidden></div>
  <div class="body" id="gate">
-  <form class="card" id="signin" method="post" style="margin-top:40px">
+  <form class="card" id="signin" method="post" style="margin-top:40px" hidden>
    <h3>Owner sign-in</h3>
    <label class="field"><span>Email</span><input id="email" type="email" autocomplete="username" autocapitalize="none" required></label>
    <label class="field"><span>Password</span><input id="password" type="password" autocomplete="current-password" required></label>
@@ -136,12 +142,21 @@ input,select{font:inherit;color:inherit}
 // reload, removed when the tab is opened anew); the role is never stored, it is asked again at every renewal; the password is
 // never kept. Nothing is ever put in a URL. A definite refusal ends the session and reloads the page, which drops every figure
 // held in memory.
+// Inside the Warehouse app (APP below) there is no sign-in form and nothing is stored: the app lends the access token of its own
+// sign-in, the role is asked here all the same, and only the app talks to the sign-in service.
 var CFG={"origin":"https://szgmxhfnajerpoxqutbk.supabase.co","apiKey":"sb_publishable_VAfTygDeLYFs5GPautNYzw_wawiklS4","bundleSha256":"eddbf5a961abfda393545f10e4e9df687b624987ad767f4a5a63dd24f94f68f2","build":"eddbf5a961ab"};
 if(!CFG||!CFG.origin||!CFG.apiKey||!/^[0-9a-f]{64}$/.test(String(CFG.bundleSha256||'')))return;
 var SESSION_KEY='scg.phone.session.v1',NOTE_KEY='scg.phone.note',RENEW_MARGIN=120,RETRY_MS=[15000,30000,60000,120000,300000];
 var $=function(id){return document.getElementById(id)};
+// The Warehouse app around this page (app.html beside this page's folder, offers scgOwnerApp), or null. Decided once; a foreign
+// page's window throws here.
+var APP=(function(){try{
+  if(window.parent===window||window.parent.location.origin!==window.location.origin)return null;
+  if(['../app.html','../app'].every(function(p){return window.parent.location.pathname!==new URL(p,window.location.href).pathname}))return null;
+  var a=window.parent.scgOwnerApp;return a&&typeof a.session==='function'&&typeof a.signOut==='function'?a:null;
+}catch(e){return null}})();
 var session=null,verifiedUntil=0,epoch=0,refreshing=null,renewTimer=null,retries=0,started=false,starting=false,ending=false;
-function store(){try{return window.sessionStorage||null}catch(e){return null}}
+function store(){if(APP)return null;try{return window.sessionStorage||null}catch(e){return null}}
 function saveSession(){var st=store();if(!st)return;try{if(session)st.setItem(SESSION_KEY,JSON.stringify({access_token:session.access_token,refresh_token:session.refresh_token,expires_at:session.expires_at}));else st.removeItem(SESSION_KEY)}catch(e){}}
 // Refresh tokens rotate, so a sign-in belongs to one tab: only a true reload keeps it (as on the desktop).
 function reloaded(){try{return performance.getEntriesByType('navigation')[0].type==='reload'}catch(e){return false}}
@@ -174,24 +189,58 @@ function endSession(msg){
   if(ending)return;
   if(started||starting)closeLatch();
   forget();
+  if(APP)msg=String(msg||'Signed out.').replace(/ Sign in again\.$/,'');
+  if(APP&&!started&&!starting){showWait(msg,openInApp);return}      // no form and no automatic new try
+  if(APP)try{history.replaceState({scgNote:msg},'')}catch(e){}     // kept over the reload only; it stops an automatic new start
   if(started||starting){ending=true;var st=store();if(st&&msg)try{st.setItem(NOTE_KEY,msg)}catch(e){}location.reload();return}
   showSignIn(msg);
 }
 // ---- Owner role and renewal ----
-function checkRole(mine){
+// next (in the app) = a token that is not in use yet: it takes over only after the server answered "owner" for it.
+function checkRole(mine,next){
   if(closing)return Promise.reject(finalError('Signing out.'));
-  return timedFetch(CFG.origin+'/rest/v1/rpc/get_my_role',{method:'POST',headers:{apikey:CFG.apiKey,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:'{}'}).then(function(r){
+  return timedFetch(CFG.origin+'/rest/v1/rpc/get_my_role',{method:'POST',headers:{apikey:CFG.apiKey,Authorization:'Bearer '+(next||session).access_token,'Content-Type':'application/json'},body:'{}'}).then(function(r){
     if(mine!==epoch)throw new Error('Sign-in changed.');
     if(r.status!==200){var e=new Error(r.status===401?'The sign-in could not be verified.':'The role check failed ('+r.status+').');e.status=r.status;throw e}
     if(jsonOf(r)!=='owner'){endSession('Only the Owner account can open this page.');throw finalError('Only the Owner account can open this page.')}
+    if(next)session=next;
     verifiedUntil=session.expires_at||0;
   });
 }
+// In the app: its current token. When that one was refused or runs out, supabase-js in the app is asked for a new one, once.
+// Until the role is confirmed for the new token, the one in use stays in use (and its figures stay, until it runs out).
+var askedAt=0;
+function askApp(force){
+  return Promise.race([Promise.resolve().then(function(){return APP.session(force)}),new Promise(function(_,no){setTimeout(function(){no(netError({name:'AbortError'}))},20000)})]);
+}
+function appRenew(force,mine){
+  var used=session.access_token,forced=false,last='';askedAt=Date.now();
+  var take=function(s){
+    if(mine!==epoch)throw new Error('Sign-in changed.');
+    if(!s||!s.access_token){endSession('This phone is not signed in.');throw finalError('Not signed in.')}
+    if(!(Number(s.expires_at)>0))throw new Error('The app gave an unusable sign-in.');
+    return {access_token:String(s.access_token),expires_at:Number(s.expires_at)};
+  };
+  var fresh=function(){forced=true;return askApp(true).then(take)};
+  var check=function(s){
+    last=s.access_token;
+    if(Date.now()/1000>=s.expires_at)throw new Error('The sign-in is already out of date. Check the date and time of the phone.');
+    return checkRole(mine,s);
+  };
+  return askApp(false).then(take).then(function(s){
+    return (force&&s.access_token===used)||Date.now()/1000>s.expires_at-RENEW_MARGIN?fresh():s;
+  }).then(check).catch(function(e){
+    if(!e||e.status!==401||forced||mine!==epoch)throw e;
+    if(last===used){verifiedUntil=0;updateLock()}
+    return fresh().then(check);                       // refused although it looks good here (a wrong phone clock): one new token, one more try
+  }).catch(function(e){if(mine===epoch&&session&&e&&(e.status===401||e.status===403))verifiedUntil=0;throw e});
+}
 function renew(force){
-  if(closing||!session||!session.refresh_token)return Promise.reject(finalError('Sign in again.'));
+  if(closing||!session||(!APP&&!session.refresh_token))return Promise.reject(finalError('Sign in again.'));
   if(refreshing)return refreshing;
   var mine=epoch;
   var job=(function(){
+    if(APP)return appRenew(force,mine).then(function(){retries=0;scheduleNext();updateLock();return session});
     var step=(force||dueSoon(RENEW_MARGIN)||!session.expires_at)?timedFetch(CFG.origin+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:CFG.apiKey,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:session.refresh_token})}).then(function(r){
       if(mine!==epoch)throw new Error('Sign-in changed.');
       var body=jsonOf(r);
@@ -211,6 +260,9 @@ function renew(force){
 function denial(r){if(r.status===401||r.status===403)return true;if(r.status===400){var b=jsonOf(r);return !!b&&(String(b.statusCode)==='401'||String(b.statusCode)==='403')}return false}
 function tokenFail(r){if(r.status===401)return true;var b=jsonOf(r);return (r.status===400||r.status===403)&&!!b&&/jwt|token/i.test(String(b.message||b.msg||''))}
 function authFetch(path,opts,ms){
+  return APP?tracked(path,opts,plainFetch(path,opts,ms)):plainFetch(path,opts,ms);
+}
+function plainFetch(path,opts,ms){
   if(closing||!session)return Promise.reject(finalError('Sign in again.'));
   var send=function(){if(closing)return Promise.reject(finalError('Signing out.'));var h=Object.assign({},opts&&opts.headers||{},{apikey:CFG.apiKey,Authorization:'Bearer '+session.access_token});return timedFetch(CFG.origin+path,Object.assign({},opts||{},{headers:h}),ms)};
   var pre=(!active()||dueSoon(60))?renew(false).catch(function(e){if(e.final||!active())throw e}):Promise.resolve();
@@ -230,7 +282,7 @@ function gunzipText(buf){
   return Promise.resolve(new TextDecoder().decode(bytes));
 }
 function sha256hex(text){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)).then(function(d){return Array.prototype.map.call(new Uint8Array(d),function(b){return ('0'+b.toString(16)).slice(-2)}).join('')})}
-function ready(){if(started||closing)return;started=true;starting=false;$('signout').hidden=false;lockApp(false);updateLock()}
+function ready(){if(started||closing)return;started=true;starting=false;$('signout').hidden=false;lockApp(false);updateLock();if(APP)Promise.resolve().then(openOnScanner)}
 // While the Owner role is not confirmed for the token in use (renewal pending or failing), the figures are hidden, as on the desktop.
 function updateLock(){if(!started||closing)return;if(active()){clearOutAsk();lockApp(false);return}showWait('The Owner sign-in has to be renewed before figures are shown again. The page keeps trying by itself; check the internet connection.',function(){renew(true).catch(function(){})})}
 function runScript(text){
@@ -257,8 +309,10 @@ function signOut(msg,force){
   if(signingOut)return;
   var go=function(ok){
     if(!ok){signingOut=false;return}
+    if(APP&&msg!=='Signed out.'){signingOut=false;endSession(msg);return}     // the program's own stop after a refusal: this page ends, the app stays signed in
     if(started||starting)closeLatch();     // every confirmed sign-out stops the program first: nothing late is sent or drawn
     var tok=session&&session.access_token,done=function(){signingOut=false;endSession(msg||'Signed out.')};
+    if(APP){Promise.resolve().then(function(){return APP.signOut()}).then(done,done);return}
     if(!tok){done();return}
     timedFetch(CFG.origin+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:CFG.apiKey,Authorization:'Bearer '+tok}},5000).then(done,done);
   };
@@ -307,16 +361,108 @@ $('waitRetry').addEventListener('click',function(){if(retryFn)retryFn()});
 // a second press signs out anyway. An automatic security sign-out (signOut(msg, true) from the program) stays immediate.
 function clearOutAsk(){if(!outAsk)return;outAsk='';$('waitOut').textContent='Sign out'}
 $('waitOut').addEventListener('click',function(){
-  if(!outAsk&&started&&unsavedFn){var l=[];try{l=unsavedFn()||[]}catch(e){}
+  if(!outAsk&&started&&unsavedFn){var l=[];try{l=unsavedFn()||[]}catch(e){l=['the lookup on screen']}
     if(l.length){outAsk='Not saved yet: '+l.join(', ')+'. If you sign out now, '+(l.length===1?'this change is':'these changes are')+' lost. Press "Sign out anyway" to sign out, or wait for the sign-in to be renewed.';$('waitMsg').textContent=outAsk;$('waitOut').textContent='Sign out anyway';return}}
   clearOutAsk();signOut('Signed out.',true);
 });
 $('signout').addEventListener('click',function(){signOut('Signed out.',false)});
 // A sleeping phone misses its timers, so coming back to the page renews a sign-in that is due.
-function wake(){if(session&&(dueSoon(RENEW_MARGIN)||!active()))renew(false).catch(function(){})}
+// In the app the role is asked again too, at most once a minute: it may have been taken away while the phone was in a pocket.
+function wake(){if(APP&&started&&session&&!closing&&document.visibilityState==='visible'&&Date.now()-askedAt>=60000){renew(false).catch(function(){});return}
+  if(session&&(dueSoon(RENEW_MARGIN)||!active()))renew(false).catch(function(){})}
 window.addEventListener('focus',wake);window.addEventListener('online',wake);window.addEventListener('pageshow',wake);
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')wake()});
 setInterval(function(){updateLock();if(started&&session&&!active()&&!refreshing&&!renewTimer)renew(false).catch(function(){})},5000);
+// ---- inside the Warehouse app ----
+// Hooks into the private program (it is not changed): #tabs [data-go="scan"] opens its Scanner screen from anywhere and stops the
+// camera; that screen has input #q (event "input" = typed) and [data-act="typed"] = Look up; #lclock = a lookup is running;
+// #autosave = the save state of the lookup on screen; #vid = the camera screen; class "frozen" = signing out.
+var running=0,looking=0,submitted=0,unsaved={},sends=0,touched=0,keys='',keyAt=0;
+// Lookups under way, and lookups whose latest saved row the server has not acknowledged yet (by lookup id).
+function tracked(path,opts,job){
+  if(path==='/functions/v1/scan'){
+    var look=/"action":"lookup"/.test(String(opts&&opts.body))?1:0;if(look)submitted=0;
+    running++;looking+=look;var end=function(){running--;looking-=look};job.then(end,end)
+  }
+  else if(path==='/rest/v1/scan_lookups'&&opts&&opts.method==='POST'){
+    var id='',n=++sends;try{id=String(JSON.parse(opts.body).lookup_id||'')}catch(e){}
+    unsaved[id]=n;job.then(function(r){if(r.status>=200&&r.status<300&&unsaved[id]===n)delete unsaved[id]},function(){});
+  }
+  return job;
+}
+function usable(){var c=$('app').classList;return started&&!closing&&active()&&!c.contains('locked')&&!c.contains('frozen')}
+// The program ignores taps while the page is locked, so the lock is lifted for this one call; nothing is painted in between.
+function toScanner(){
+  var c=$('app').classList,was=c.contains('locked');
+  c.remove('locked');try{$('tabs').querySelector('[data-go="scan"]').click()}finally{if(was)c.add('locked')}
+}
+// Runs right after the program's own first drawing (Home) and before the browser paints. The Scanner screen is drawn again when the
+// report file has arrived, because its line "Loading your saved figures..." does not go away by itself; not while someone types there.
+function openOnScanner(){
+  toScanner();
+  var seen=new MutationObserver(function(){
+    var q=$('q');if(!q||document.activeElement===q||!usable()||!/Loading your saved figures/.test($('body').textContent))return;
+    toScanner();seen.takeRecords();
+  });
+  seen.observe($('fresh'),{attributes:true});
+  // A lookup is submitted when the program draws its clock (typed, scanned or camera). It can then wait for the report file, also with
+  // another screen open. It ends when its request starts (counted in "running") or when the Scanner screen says why it was not sent.
+  new MutationObserver(function(){if($('lclock')){if(!looking)submitted=Date.now()}else if($('scanmsg'))submitted=0}).observe($('body'),{childList:true});
+}
+function code(text){
+  text=String(text==null?'':text).trim();if(!text||!usable())return;
+  toScanner();var q=$('q'),b=$('body').querySelector('[data-act="typed"]');if(!q||!b)return;
+  q.value=text;q.dispatchEvent(new Event('input',{bubbles:true}));b.click();
+}
+function leave(){
+  if(started&&!closing&&$('vid'))toScanner();
+  var a=document.activeElement;if(a&&a!==document.body)a.blur();
+}
+// The program's own list of lookups not saved yet. Asking it sends a waiting save at once and drops a lookup still under way, so
+// busy() asks only when none is.
+function notSaved(){submitted=0;try{return started&&unsavedFn?(unsavedFn()||[]).length>0:false}catch(e){return true}}
+// Asked by the app right before it reloads itself. "Busy" also covers the last 10 seconds of typing or tapping, and a submitted
+// lookup whose end was not seen for 5 minutes at most (the report file's own time limits add up to less).
+function busy(){
+  var s=$('autosave');
+  return closing||$('app').classList.contains('frozen')||!!$('lclock')||running>0||Date.now()-submitted<300000||Object.keys(unsaved).length>0||/^(Saving|Not saved)/.test(s?s.textContent:'')||Date.now()-touched<10000||notSaved();
+}
+// Sign out was pressed on another page of the app. False = nothing here is unsaved. True = this page's own sign-out goes on from here.
+function signOutHere(){
+  if(!started||closing||!notSaved())return false;
+  if(active())signOut('Signed out.',false);else{updateLock();if(!outAsk)$('waitOut').click()}      // asks; when it has asked already it only shows, "Sign out anyway" is pressed here
+  return true;
+}
+// A Bluetooth scanner types into this page once it was tapped. With no field in use the code is collected until Enter.
+function onKey(e){
+  var t=e.target;if(!usable()||(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))){keys='';return}
+  if(Date.now()-keyAt>3000)keys='';
+  if(e.key==='Enter'||e.key==='Tab'){var c=keys.trim();keys='';if(c){e.preventDefault();e.stopPropagation();code(c)}return}
+  if(e.ctrlKey||e.metaKey||e.altKey||(e.key===' '&&!keys))return;
+  if(e.key==='Backspace')keys=keys.slice(0,-1);
+  else if(e.key==='Escape')keys='';
+  else if(e.key.length===1){e.preventDefault();if(keys.length<80)keys+=e.key}
+  else return;
+  keyAt=Date.now();
+}
+function openInApp(){
+  forget();var mine=epoch;showWait('Checking the Owner sign-in...');
+  session={access_token:'',expires_at:null};
+  renew(false).then(function(){if(mine===epoch)start()},function(e){
+    if(mine!==epoch||(e&&e.final))return;
+    forget();showWait('The Owner sign-in could not be checked: '+String(e&&e.message||e),openInApp);
+  });
+}
+if(APP){
+  var tabs=$('tabs');$('app').classList.add('inapp');$('title').textContent='Buy Scanner';
+  $('app').insertBefore(tabs,$('fresh'));tabs.appendChild(tabs.querySelector('[data-go="home"]'));
+  document.addEventListener('keydown',onKey,true);
+  ['pointerdown','keydown','input'].forEach(function(n){document.addEventListener(n,function(){touched=Date.now()},true)});
+  Object.defineProperty(window,'scgBuy',{value:Object.freeze({code:code,leave:leave,busy:busy,signOut:signOutHere})});
+  var ended=history.state&&history.state.scgNote;
+  if(ended){history.replaceState(null,'');showWait(String(ended),openInApp)}else openInApp();
+  return;
+}
 (function(){
   var st=store(),note='',s=null;
   if(st){try{note=st.getItem(NOTE_KEY)||'';st.removeItem(NOTE_KEY);s=JSON.parse(st.getItem(SESSION_KEY)||'null')}catch(e){s=null}}
