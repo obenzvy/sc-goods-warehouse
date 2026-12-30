@@ -1,6 +1,7 @@
 /* SC Goods Warehouse: the phone app's shell. It holds the Scan screen and the four tabs; Pallets, Packing and Count are the
    existing pages, each in its own frame that is opened once and then kept. A scan changes a pallet's rack and nothing else, and
-   the database (scan_v1) decides every scan. The card is green only after the database said the scan was saved. */
+   the database (scan_v1) decides every scan. The card is green only after the database said the scan was saved.
+   The Owner account has a fifth tab, Buy, and opens on it: the V3 phone page (phone/index.html) in a frame of its own. */
 import {createClient} from "https://esm.sh/@supabase/supabase-js@2";
 const SUPABASE_URL="https://szgmxhfnajerpoxqutbk.supabase.co";
 const SUPABASE_KEY="sb_publishable_VAfTygDeLYFs5GPautNYzw_wawiklS4";
@@ -480,11 +481,13 @@ function boxShow(text, landed) {
    nothing tapped last can hold the keys, and the phone's own keyboard never opens. */
 let buf = "", keyAt = 0;
 const scanShown = () => mode === "app" && tab === "scan";
+const buyShown = () => mode === "app" && tab === "buy";
 function freeKeys() {
   const a = document.activeElement;
   if (a && a !== document.body) { a.blur(); window.focus(); }          // also when a frame of another tab still holds them
 }
 document.addEventListener("keydown", e => {
+  if (buyShown()) return buyKey(e);
   if (!scanShown()) return;
   wakeSound(); freeKeys();
   if (Date.now() - keyAt > KEY_PAUSE) buf = "";
@@ -497,6 +500,18 @@ document.addEventListener("keydown", e => {
   keyAt = Date.now();
   boxShow(buf, false);
 }, true);
+/* On the Buy tab the code goes to the Buy page, never to scan(). The focus stays where it is; keys typed inside the page are its own. */
+function buyKey(e) {
+  if (Date.now() - keyAt > KEY_PAUSE) buf = "";
+  if (e.key === "Enter" || e.key === "Tab") { const c = buf.trim(); buf = ""; if (c) { e.preventDefault(); try { buyPage()?.code(c); } catch (x) { console.warn(x); } } return; }
+  if (e.ctrlKey || e.metaKey || e.altKey || (e.key === " " && !buf)) return;
+  if (e.key === "Backspace") buf = buf.slice(0, -1);
+  else if (e.key === "Escape") buf = "";
+  else if (e.key.length === 1) { e.preventDefault(); if (buf.length < 80) buf += e.key; }
+  else return;
+  keyAt = Date.now();
+  clearTimeout(echoT); echoT = setTimeout(() => { buf = ""; }, KEY_PAUSE);
+}
 document.addEventListener("pointerdown", () => { touchedAt = Date.now(); if (scanShown()) wakeSound(); });
 $("#hbox").addEventListener("pointerdown", e => e.preventDefault());   // tapping the box does nothing: no cursor, no keyboard
 window.addEventListener("blur", () => setTimeout(() => { if (scanShown()) freeKeys(); }, 0));
@@ -571,21 +586,36 @@ $("#camBtn").onclick = () => { wakeSound(); freeKeys(); if (camOn) camStop(); el
 
 /* ------------------------------------------------------------------ screens and tabs */
 let mode = "", tab = "scan", uid = null, who = "", role = "";
-const PAGES = { pallets: "index.html?app=pallets", packing: "index.html?app=packing", count: "count.html?app=1" };
+const PAGES = { buy: "phone/index.html?app=buy", pallets: "index.html?app=pallets", packing: "index.html?app=packing", count: "count.html?app=1" };
 const frames = {}, places = {};
 function frame(name) {
   if (!frames[name]) {
     const f = document.createElement("iframe"), v = read("scg.app.version");
     f.className = "view"; f.id = "v-" + name; f.title = name[0].toUpperCase() + name.slice(1); f.allow = "camera";
     f.src = PAGES[name] + (v ? "&v=" + v : "");
+    if (name !== "buy") f.addEventListener("load", () => { try { f.contentDocument.addEventListener("click", pageSignOut, true); } catch (e) {} });
     $("#views").append(f);
     frames[name] = f;
   }
   return frames[name];
 }
+const buyPage = () => { try { return frames.buy.contentWindow.scgBuy || null; } catch (e) { return null; } };      // what the Buy page offers; null = not there
+/* The Owner presses Sign out (#logout) on Pallets or Packing while the Buy page has something not saved: the Buy page asks first. */
+function pageSignOut(e) {
+  if (role !== "owner" || !e.target.closest?.("#logout")) return;
+  try { if (!buyPage()?.signOut()) return; } catch (x) { console.warn(x); return; }
+  e.preventDefault(); e.stopImmediatePropagation();
+  go("app", "buy");
+}
+function dropPage(name) { if (frames[name]) { frames[name].remove(); delete frames[name]; places[name] = null; } }
+function ownerOnly() {         // the Buy tab and its page exist only for the Owner
+  $("#buyTab").hidden = role !== "owner";
+  if (role !== "owner") dropPage("buy");
+}
 /* A browser may forget how far a hidden page was scrolled, so the place is noted when a tab is left and put back when it is opened. */
 function leavePage(name) {
   try {
+    if (name === "buy") buyPage()?.leave();
     const d = frames[name].contentDocument;
     if (d.querySelector("#scanBox.open")) d.querySelector("#scanCancel").click();      // its camera stops the way its own Cancel does it
     places[name] = [...d.querySelectorAll("*")].filter(e => e.scrollTop || e.scrollLeft).map(e => [e, e.scrollTop, e.scrollLeft]);
@@ -617,20 +647,28 @@ function go(nextMode, nextTab = "scan") {
   mode = nextMode; tab = nextTab;
   render();
   if (was !== next && frames[next]) backToPage(next);
+  if (next === "buy") buf = "";
   if (next === "scan") { buf = ""; boxShow(""); paint(null); renderUndo(); renderNotices(); freeKeys(); }
   if (next === "pallets" && mode === "app" && savedSince) { savedSince = false; try { frames.pallets.contentWindow.scgRefresh?.(); } catch (e) {} }
 }
-document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => { wakeSound(); if (mode === "app") go("app", b.dataset.tab); }));
+document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => {
+  wakeSound();
+  if (buyShown() && b.dataset.tab === "buy" && !buyPage()) { dropPage("buy"); render(); }      // the page did not load (no connection): a tap on Buy loads it again
+  if (mode === "app") go("app", b.dataset.tab);
+}));
 
 /* ------------------------------------------------------------------ signing in: once; the sign-in card is the Pallets page's own */
 function reset() {             // nothing of one user is left for the next; only the open attempts and notices stay with the phone
   gen++; stopAsking(); queue = []; pending = null; last = null; lost = null; undoRec = null; savedSince = false; uid = null; who = ""; role = "";
+  ownerOnly();
   if (camOn) camStop();
   paint(null); renderUndo();
 }
 function signedOut() {
+  const owner = role === "owner";
   reset(); write("scg.app.user", "");
-  for (const name of ["packing", "count"]) if (frames[name]) { frames[name].remove(); delete frames[name]; places[name] = null; }
+  for (const name of ["packing", "count"]) dropPage(name);
+  if (owner) dropPage("pallets");                      // the sign-in card comes from a new page, not from the one with the Owner's pallets
   go("signin");
 }
 let enterT = null;
@@ -638,7 +676,7 @@ async function enter(id) {
   if (uid !== id) { if (uid) signedOut(); uid = id; }
   clearTimeout(enterT);
   const g = gen, known = read("scg.app.role." + id);
-  if (known && mode !== "app") open(known);            // known from last time: straight to Scan, also with no connection
+  if (known && mode !== "app") open(known);            // known from last time: straight to Scan (the Owner: Buy), also with no connection
   let now;
   try {
     const r = await Promise.race([sb.rpc("get_my_role"), sleep(ASK_MS).then(() => ({ error: true }))]);
@@ -649,16 +687,21 @@ async function enter(id) {
     if (!known) { go("signin"); enterT = setTimeout(() => { if (g === gen) enter(id); }, 5000); }   // the page there says so and retries too
     return;
   }
-  if (g !== gen) return;
+  if (g !== gen || oldSignInBack()) return;       // the role was asked with the stored sign-in: not with that of the account just signed out
+  setRole(id, now);
+}
+function setRole(id, now) {
+  if (role === "owner" && now !== "owner") { role = ""; ownerOnly(); for (const name in PAGES) dropPage(name); }      // no page that was loaded as the Owner is shown again
   write("scg.app.role." + id, now || "");
-  if (!now) { go("signin"); return; }                  // signed in, no role yet: the page there says so
+  if (!now) { go("signin"); return; }      // signed in, no role yet: the page there says so
   if (now !== role) open(now);
 }
 function open(r) {
-  role = r;
+  const now = r === "owner" && role !== r && tab === "scan" && !pending && !undoRec && !asking && !working && !queue.length && !buf && !camOn;
+  role = r; ownerOnly(); signInKept = !!read(SIGNIN);
   write("scg.app.user", uid);
   who = r === "owner" ? "Owner" : read("scg.warehouse.name." + uid);
-  if (who) { if (mode !== "app") go("app"); return; }
+  if (who) { if (mode !== "app" || (tab !== "scan" && !frames[tab]) || now) go("app", r === "owner" ? "buy" : "scan"); return; }
   $("#nameBox").value = read("scg.warehouse-count.counter." + uid).slice(0, 40);
   go("name"); $("#nameBox").focus();
 }
@@ -670,15 +713,67 @@ $("#nameForm").addEventListener("submit", e => {
   if (!read("scg.warehouse-count.counter." + uid)) write("scg.warehouse-count.counter." + uid, name);     // Count does not ask again
   $("#nameBox").blur(); wakeSound(); go("app");
 });
+/* ------------------------------------------------------------------ what the Buy page may ask the app
+   It gets the access token of the app's own sign-in, never the refresh token: only supabase-js here talks to the sign-in service.
+   Each time it asks, the role is asked again too, so an account that is no longer the Owner loses the tab. */
+async function buySession(force) {
+  const r = force === true ? await sb.auth.refreshSession() : await sb.auth.getSession(), s = r.data && r.data.session;
+  if (!s && r.error && r.error.name !== "AuthSessionMissingError") throw new Error("The sign-in could not be renewed. Check the internet connection.");
+  recheckRole();
+  return s ? { access_token: s.access_token, expires_at: s.expires_at } : null;
+}
+let rechecking = false, roleAt = 0;
+async function recheckRole() {
+  if (rechecking || role !== "owner") return;
+  rechecking = true; roleAt = Date.now();
+  const g = gen, id = uid;
+  try {
+    const r = await Promise.race([sb.rpc("get_my_role"), sleep(ASK_MS).then(() => ({ error: true }))]);
+    if (!r.error && g === gen && role === "owner") setRole(id, r.data);
+  } catch (e) {} finally { rechecking = false; }
+}
+function backInFront() {       // the Owner's app is in front again: is the sign-in still there, and still the Owner's? At most once a minute
+  if (document.hidden || role !== "owner") return;
+  signInGone();
+  if (Date.now() - roleAt >= 60000) recheckRole();
+}
+for (const n of ["focus", "pageshow", "online"]) window.addEventListener(n, backInFront);
+document.addEventListener("visibilitychange", backInFront);
+/* A sign-out without an answer removes the stored sign-in by hand, and supabase-js tells nobody. So every window watches it. And a renewal
+   that was still under way can store the sign-in again: for 2 minutes that account's sign-in is removed again wherever it turns up, until
+   that account signs in anew. The note holds the time and the account's id. Another account's sign-in is left alone and leaves the note. */
+const SIGNIN = "sb-" + new URL(SUPABASE_URL).hostname.split(".")[0] + "-auth-token", FORCED = "scg.app.out", FORCED_MS = 120000;
+let signInKept = false;       // the sign-in was in the phone's storage when the app opened
+function signInGone() { if (uid && signInKept && !read(SIGNIN)) signedOut(); }
+window.addEventListener("storage", e => { if (e.key === SIGNIN && !e.newValue || e.key === null) setTimeout(signInGone, 250); });      // after supabase-js's own SIGNED_OUT, if there is one
+function forcedId() { try { const o = JSON.parse(read(FORCED)); return Date.now() - o.at < FORCED_MS ? o.id : ""; } catch (e) { return ""; } }
+function storedId() { try { return JSON.parse(read(SIGNIN)).user.id; } catch (e) { return ""; } }
+function oldSignInBack() {     // looks at what is stored now, not at what a message says
+  if (!forcedId() || storedId() !== forcedId()) return false;
+  write(SIGNIN, ""); dropPage("pallets"); signedOut(); render();
+  return true;
+}
+async function buySignOut() {
+  const id = uid;
+  const r = await Promise.race([sb.auth.signOut({ scope: "local" }).catch(e => ({ error: e })), sleep(ASK_MS).then(() => ({ error: true }))]);
+  if (r.error) {               // no answer from the sign-in service: this phone is signed out all the same
+    write(FORCED, JSON.stringify({ at: Date.now(), id })); write(SIGNIN, "");
+  }
+  signedOut();
+}
+Object.defineProperty(window, "scgOwnerApp", { value: Object.freeze({ session: buySession, signOut: buySignOut }) });
 sb.auth.onAuthStateChange((event, session) => setTimeout(() => {
+  const old = !!session && !!session.user && session.user.id === forcedId();
+  if (old && event === "SIGNED_IN" && storedId() === session.user.id) write(FORCED, "");       // signed in anew with the password
   if (event === "SIGNED_OUT") signedOut();
+  else if (oldSignInBack() || session && session.user && session.user.id === forcedId()) return;      // the old sign-in, or only its message
   else if (session && session.user && (session.user.id !== uid || (event === "SIGNED_IN" && mode === "signin"))) enter(session.user.id);
 }, 0));
 (async () => {
   const user = read("scg.app.user");
-  // With no connection the sign-in check can take long or fail. A phone that was signed in opens on Scan all the same.
+  // With no connection the sign-in check can take long or fail. A phone that was signed in opens all the same.
   const s = await Promise.race([sb.auth.getSession().catch(e => ({ error: e })), sleep(2500).then(() => ({ error: true }))]);
-  if (mode || uid) return;
+  if (mode || uid || oldSignInBack()) return;
   const session = s.data && s.data.session;
   if (session) enter(session.user.id);
   else if (s.error && user) enter(user);
@@ -701,6 +796,7 @@ async function siteVersion() {
   return h.toString(36);
 }
 const AWAY_MS = 600000;
+const buyBusy = () => { try { return !!buyPage()?.busy(); } catch (e) { return false; } };
 async function checkVersion(away) {      // away = the app was just opened, or was in the background for 10 minutes
   const since = Date.now();
   checkedAt = since;
@@ -708,7 +804,7 @@ async function checkVersion(away) {      // away = the app was just opened, or w
     const now = await siteVersion(), had = read("scg.app.version");
     if (now === had) return;
     if (!had) { write("scg.app.version", now); return; }
-    const idle = () => away && !pending && !undoRec && !asking && !working && !queue.length && !buf && touchedAt < since && Date.now() - since < 8000 && !document.hidden && mode !== "name";
+    const idle = () => away && !pending && !undoRec && !asking && !working && !queue.length && !buf && touchedAt < since && Date.now() - since < 8000 && !document.hidden && mode !== "name" && !buyBusy();
     if (!idle() || Date.now() - Number(sessionStorage.getItem("scg.app.reloaded") || 0) < AWAY_MS) return;
     await Promise.all(FILES.map(f => fetch(f, { cache: "reload" })));
     if (!idle()) return;
