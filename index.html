@@ -31,6 +31,9 @@ body.owner th:nth-child(1),body.owner td:nth-child(1){width:4%}body.owner th:nth
     label.hsw{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0;padding:8px 4px;font-size:16px;font-weight:700;color:#1f2937;cursor:pointer;user-select:none;-webkit-user-select:none;position:relative}.hsw input{position:absolute;opacity:0;width:1px;height:1px;padding:0;margin:0;pointer-events:none}
     .hsw i{width:51px;height:31px;flex:none;border-radius:16px;background:#cbd5e1;position:relative;transition:background-color .2s}.hsw i::after{content:"";position:absolute;left:3px;top:3px;width:25px;height:25px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0004;transition:transform .2s}.hsw input:checked+i{background:#1769aa}.hsw input:checked+i::after{transform:translateX(20px)}.hsw input:focus-visible+i{outline:2px solid #17365d;outline-offset:2px}
     .hlist{border:1px solid var(--line);border-radius:12px}.hrow{padding:11px 14px 10px;border-top:1px solid #edf0f4}.hrow:first-child{border-top:0}.hrow .hw{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:16px}.hrow .hw b{color:#17365d;min-width:0;overflow-wrap:anywhere}.hrow .hq{font-weight:700;white-space:nowrap;color:#1f2937}.hrow .hq.plus{color:#16733c}.hrow.mv .hw b{font-weight:400;color:#1f2937}.hrow .hd{margin-top:2px;font-size:13px;color:var(--muted)}
+    /* The line under a location box; while empty it takes no room */
+    .locNote:empty{position:absolute}
+    input.total{background:#f1f5f9;font-weight:700}
     /* Inside the Warehouse app (app.html) the tabs at the bottom do the navigation */
     body.inApp #navBox,body.inAppPacking #palletsView{display:none!important}
   </style>
@@ -85,7 +88,7 @@ body.owner th:nth-child(1),body.owner td:nth-child(1){width:4%}body.owner th:nth
   <div class="row" style="margin:10px 0"><button id="findProduct">Find Existing Product</button><span id="matchMsg" class="muted"></span></div><div id="matches"></div>
 
   <div class="section">Pallet</div>
-  <div class="grid"><div id="a_location_box"><label>Location *</label><input id="a_location"></div><div id="a_number_box"><label>Pallet number</label><input id="a_number" type="number" min="1" step="1" placeholder="Automatic"><div id="numHint" class="muted"></div></div><div><label>Cases *</label><input id="a_cases" type="number" min="0"></div><div><label>Casepack *</label><input id="a_casepack" type="number" min="1"></div><div><label>Label status</label><select id="a_label"><option>Original UPC / unlabeled</option><option>FNSKU labeled</option></select></div></div>
+  <div class="grid"><div id="a_location_box"><label>Location *</label><input id="a_location"></div><div id="a_number_box"><label>Pallet number</label><input id="a_number" type="number" min="1" step="1" placeholder="Automatic"><div id="numHint" class="muted"></div></div><div><label>Full cases *</label><input id="a_cases" type="number" min="0"></div><div><label>Casepack *</label><input id="a_casepack" type="number" min="1"></div><div><label>Loose units</label><input id="a_loose" type="number" min="0" step="1"></div><div><label>Total units</label><input id="a_total" class="total" readonly tabindex="-1" aria-label="Total units"></div><div><label>Label status</label><select id="a_label"><option>Original UPC / unlabeled</option><option>FNSKU labeled</option></select></div></div>
   <p id="locWarn" class="warn"></p>
   <div id="locChips"></div>
 
@@ -126,6 +129,38 @@ const looseUnits=r=>{if(r.cases==null||r.casepack==null||r.physical_units==null)
 // Whole-number field value, or null when blank or invalid.
 const wholeOrNull=s=>{const t=String(s??"").trim();if(t==="")return null;const n=Number(t);return Number.isSafeInteger(n)&&n>=0?n:null};
 const STALE="changed by someone else";
+// One location rule, the same as the database's private.pallet_location_format and V3's formatLocation: "a2dl", "A2-DL" and
+// "a 2 d l" are A-2-D-L. Anything that cannot be read as aisle, bay 1 to 99, level and side stays as typed, in capitals
+// (letter by letter: a letter whose capital is two letters stays) and without plain spaces at the ends.
+function formatLocation(v){
+  const t=Array.from(String(v??""),c=>{const u=c.toUpperCase();return u.length===1?u:c}).join("").replace(/^ +| +$/g,""),m=/^([A-Z])([0-9]{1,2})([A-Z])([A-Z])$/.exec(t.replace(/[\s\-\u2010-\u2015]/g,"")),bay=m?Number(m[2]):0;
+  const text=bay?`${m[1]}-${bay}-${m[3]}-${m[4]}`:t;
+  return {text,usual:/^[A-Z]-[1-9][0-9]?-[A-Z]-[A-Z]$/.test(text)};
+}
+// The location a save sends: untouched when the box still holds what the pallet has.
+const locationToSave=(v,old)=>String(v).trim()===String(old||"").trim()?v:formatLocation(v).text;
+// A location box shows the formatted text once the person leaves it (only when it was changed), with one line under it when
+// the text is not in the usual form. The line waits for the click that left the box, so no button moves under the mouse.
+let pressing=false;
+window.addEventListener("pointerdown",()=>{pressing=true},true);
+["pointerup","pointercancel"].forEach(n=>window.addEventListener(n,()=>{pressing=false},true));
+function afterPress(fn){
+  if(!pressing){setTimeout(fn,0);return}
+  const go=()=>{window.removeEventListener("pointerup",go,true);window.removeEventListener("pointercancel",go,true);setTimeout(fn,0)};
+  window.addEventListener("pointerup",go,true);window.addEventListener("pointercancel",go,true);
+}
+function locationNote(el){const f=formatLocation(el.value),n=el._locNote;if(n)n.textContent=f.text&&!f.usual?"Not in the usual form (like A-2-D-L). It will be saved as typed.":""}
+function bindLocation(el,cls="muted"){
+  const n=el._locNote=document.createElement("div");n.className="locNote "+cls;n.setAttribute("role","status");
+  (el.parentElement.classList.contains("row")?el.parentElement:el).after(n);
+  el.addEventListener("change",()=>{el.value=formatLocation(el.value).text;afterPress(()=>locationNote(el))});
+}
+// Full cases x casepack + loose units. Blank when a box needed for it is blank or not a whole number; blank loose units are 0.
+// boxWhole: the box's whole number, "" when it is really empty, null when it holds something else.
+const boxWhole=el=>el.validity.badInput?null:el.value.trim()===""?"":wholeOrNull(el.value);
+function totalUnits(cases,casepack,loose){return typeof cases!=="number"||typeof casepack!=="number"||casepack<1||loose===null||!Number.isSafeInteger(cases*casepack+(loose||0))?"":fmt(cases*casepack+(loose||0))}
+// What is wrong with the units, as one line for the window; "" when they can be sent.
+function unitsProblem(cases,casepack,loose){return loose===null?"Loose units must be a whole number of 0 or more.":loose>100000?"Loose units must be 100,000 or less.":Number.isSafeInteger(cases*casepack+(loose||0))?"":"Total units is too large."}
 let addTarget=null,savingPallet=false,fnskuTicket=0;
 // Owner view: a missing cost is shown as missing (never as $0); a pallet total with missing costs is marked incomplete.
 const missingText='<span class="missing">Missing</span>';
@@ -211,6 +246,7 @@ function editCell(td,r,field){
   td.dataset.originalSnapshot=JSON.stringify(originalSnapshot(r,field));
   td.classList.add("editingCell");
   td.innerHTML=html;
+  if(field==="location")bindLocation(td.querySelector("input"),"displaySub");
   td.querySelectorAll("input,select,textarea").forEach(el=>{
     el.addEventListener("input",()=>refreshDirty(td));
     el.addEventListener("change",()=>refreshDirty(td));
@@ -447,6 +483,7 @@ function ownerEdit(td,r,field){
   });
   const refresh=()=>{const d=ownerEdDirty();td.classList.toggle("dirtyCell",d);td.closest("tr")?.classList.toggle("dirtyRow",d);td.querySelector("[data-osave]").disabled=!d||(!!ed.usageP&&!ed.usageDone);if(ed.usage&&field==="cost")showUsage(ed)};
   ed.refresh=refresh;
+  if(field==="location")bindLocation(td.querySelector("[data-ofield]"),"edNote");
   td.querySelectorAll("[data-ofield]").forEach(el=>{
     el.addEventListener("input",refresh);el.addEventListener("change",refresh);
     el.addEventListener("keydown",e=>{
@@ -498,7 +535,8 @@ async function saveOwnerEdit(){
   if(ownerEd.usageP&&!ownerEd.usageDone)return;   // the note about other pallets is not shown yet
   const {td,r,fields}=ownerEd,changes={};
   for(const f of fields){
-    const v=td.querySelector(`[data-ofield="${f.k}"]`).value.trim();
+    let v=td.querySelector(`[data-ofield="${f.k}"]`).value.trim();
+    if(f.k==="location")v=locationToSave(v,r.location);
     if(v===edValue(f.get(r)).trim())continue;
     if(f.type==="int"){const n=wholeOrNull(v);if(n==null||n<(f.min??0)){alert(`${f.label} must be a whole number${f.min?` of ${f.min} or more`:" (0 or more)"}.`);return}changes[f.k]=n;continue}
     if(f.type==="num"){if(v===""){changes[f.k]=null;continue}const n=Number(v);if(!Number.isFinite(n)||n<0){alert(`${f.label} must be a number (0 or more).`);return}changes[f.k]=n;continue}
@@ -590,7 +628,7 @@ function rowArgs(r,val){
     p_line_id:Number(r.line_id),
     p_pallet_number:Number(val("pallet",r.pallet_number)),
     p_status:r.pallet_status,
-    p_location:val("location",r.location||""),
+    p_location:locationToSave(val("location",r.location||""),r.location),
     p_title:owner?val("title",r.title):r.title,
     p_identifiers_text:owner?val("identifiers",r.identifiers||""):(r.identifiers||""),
     p_asins_text:owner?val("asins",r.asins||""):(r.asins||""),
@@ -616,7 +654,8 @@ function openEditSheet(r){
     <p class="muted">Change either Available units or Cases/Casepack in one save.</p><div class="row" style="margin-top:10px"><button type="button" id="esCancel">Cancel</button><button type="button" class="primary" id="esSave">Save</button></div>`;
   $("#simpleModal").classList.add("open");
   $("#esCancel").onclick=()=>close("simpleModal");
-  $("#esClearLoc").onclick=()=>{$("#es_location").value="";$("#es_location").focus()};
+  bindLocation($("#es_location"));
+  $("#esClearLoc").onclick=()=>{$("#es_location").value="";locationNote($("#es_location"));$("#es_location").focus()};
   const map={pallet:"es_pallet",location:"es_location",available:"es_available",cases:"es_cases",casepack:"es_casepack",item_dims:"es_item_dims",item_weight:"es_item_weight",case_dims:"es_case_dims",case_weight:"es_case_weight"};
   $("#esSave").onclick=async()=>{
     const btn=$("#esSave");if(btn.disabled)return;
@@ -692,7 +731,7 @@ function openAdd(target){
   addTarget=target||null;selectedProduct=null;savedP=null;found=[];autoFilled={};$("#a_title").readOnly=false;$("#a_item_weight").readOnly=false;$("#saveMsg").textContent="";$("#matches").innerHTML="";$("#matchMsg").textContent="";$("#locWarn").textContent="";
   $("#addTitle").textContent=addTarget?`Add product to pallet ${addTarget.pallet_number}`:"Add Pallet";
   $("#addTargetInfo").textContent=addTarget?`Pallet ${addTarget.pallet_number} at ${addTarget.location||"(no location)"}. The new product line uses this pallet's number and location.`:"";
-  $("#a_location_box").classList.toggle("hide",!!addTarget);$("#a_number_box").classList.toggle("hide",!!addTarget);document.querySelectorAll("#addModal input").forEach(i=>{i.value=""});$("#a_label").selectedIndex=0;fnskuTicket++;$("#fnskuPanel").textContent="";
+  $("#a_location_box").classList.toggle("hide",!!addTarget);$("#a_number_box").classList.toggle("hide",!!addTarget);document.querySelectorAll("#addModal input").forEach(i=>{i.value=""});locationNote($("#a_location"));$("#a_label").selectedIndex=0;fnskuTicket++;$("#fnskuPanel").textContent="";
   $("#addModal").classList.add("open");
   $("#okMsg").textContent="";suggestedNumber=null;numberTyped=false;emptyLocs=[];$("#numHint").textContent="";$("#locChips").innerHTML="";
   if(!addTarget)prepareNewPallet();
@@ -716,9 +755,12 @@ function renderLocChips(){
   const box=$("#locChips");if(addTarget||!emptyLocs.length){box.innerHTML="";return}
   const pre=$("#a_location").value.trim().toUpperCase(),hits=emptyLocs.filter(x=>x.startsWith(pre));
   box.innerHTML=`<div class="muted">${hits.length} empty location${hits.length===1?"":"s"}${pre?` starting with "${esc(pre)}"`:""}${hits.length>12?" (first 12 shown; type more to narrow)":""}</div>`+hits.slice(0,12).map(x=>`<button type="button" class="locChip" data-loc="${esc(x)}">${esc(x)}</button>`).join("");
-  box.querySelectorAll("[data-loc]").forEach(b=>b.onclick=()=>{$("#a_location").value=b.dataset.loc;$("#locWarn").textContent="";renderLocChips()});
+  box.querySelectorAll("[data-loc]").forEach(b=>b.onclick=()=>{$("#a_location").value=b.dataset.loc;locationNote($("#a_location"));$("#locWarn").textContent="";renderLocChips()});
 }
 $("#a_location").addEventListener("input",renderLocChips);
+bindLocation($("#a_location"));$("#a_location").addEventListener("change",()=>afterPress(renderLocChips));
+const addTotal=()=>{$("#a_total").value=totalUnits(boxWhole($("#a_cases")),boxWhole($("#a_casepack")),boxWhole($("#a_loose")))};
+["a_cases","a_casepack","a_loose"].forEach(id=>$("#"+id).addEventListener("input",addTotal));
 // Find Existing Product. Choosing a match fills every empty box with the saved product's values; anything typed stays.
 // Casepack and carton come together from the product's most recent pallet. The name, and an item weight already saved,
 // belong to the product and are not changed here. "Choose another product" undoes the choice.
@@ -739,11 +781,12 @@ function pickProduct(r){
   fillBox("a_casepack",numText(r.casepack));fillBox("a_case_dims",r.carton_dimensions);fillBox("a_case_weight",numText(r.carton_weight_lb));
   fillBox("a_itemdims",r.item_dimensions);fillBox("a_country",r.country_of_origin);
   const w=$("#a_item_weight");if(r.item_weight_lb!=null){setAuto("a_item_weight",numText(r.item_weight_lb));w.readOnly=true}else w.readOnly=false;
+  addTotal();
   $("#matchMsg").textContent="";
   $("#matches").innerHTML=`<span class="good">Saved product filled in: ${esc(r.title)}. Change anything that is different.</span> <button type="button" id="unpick">Choose another product</button>`;
   $("#unpick").onclick=unpickProduct;
 }
-function unpickProduct(){clearAutoFilled();selectedProduct=null;savedP=null;$("#a_title").readOnly=false;$("#a_item_weight").readOnly=false;$("#matches").innerHTML="";$("#saveMsg").textContent=""}
+function unpickProduct(){clearAutoFilled();addTotal();selectedProduct=null;savedP=null;$("#a_title").readOnly=false;$("#a_item_weight").readOnly=false;$("#matches").innerHTML="";$("#saveMsg").textContent=""}
 $("#findProduct").onclick=async()=>{if(selectedProduct!=null)unpickProduct();const {data,error}=await sb.rpc("find_product_candidates_v3",{p_upc:$("#a_upc").value||null,p_fnsku:$("#a_fnsku").value||null,p_item_number:$("#a_item").value||null,p_asin:$("#a_asin")?.value||null,p_title:$("#a_title").value||null});if(error){$("#matchMsg").textContent=error.message;return}found=data||[];$("#matchMsg").textContent=found.length>1?(found.length+" matches. Choose the right one."):"";$("#matches").innerHTML=found.map((r,i)=>`<div class="card"><b>${esc(r.title)}</b> <span class="muted">${esc(r.match_reason)}</span><div class="muted">${esc(r.identifiers)} ${esc(r.asins)}</div><div class="muted">${esc(savedLine(r))}</div><div class="muted">${r.active_pallets?"Active pallets: "+esc(r.active_pallets):"No active pallet"}</div><button data-pick="1" data-i="${i}">Use Existing Product</button></div>`).join("")||'<span class="muted">No match. A new product will be created.</span>';document.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>pickProduct(found[Number(b.dataset.i)]))}
 // FNSKU lookup: runs when the Owner enters an ASIN and only on the PC that runs the SC Goods connector. It fills the FNSKU box
 // only when Amazon lists exactly one FNSKU and the box is empty; with several, the Owner chooses. Employees have no ASIN field.
@@ -767,7 +810,7 @@ async function lookupFnsku(asin){
   }catch(e){if(live_())box.textContent="FNSKU lookup is available on the Owner's PC with the SC Goods connector running ("+e.message+"). Nothing was changed."}
 }
 $("#a_asin").onchange=()=>lookupFnsku($("#a_asin").value.trim().toUpperCase());
-$("#a_location").onblur=async()=>{if(addTarget)return;const {data}=await sb.rpc("check_location",{p_location:$("#a_location").value});$("#locWarn").textContent=data?.length?"⚠ Location already in use: "+data.map(x=>"Pallet "+x.pallet_number+" "+x.title).join("; "):""}
+$("#a_location").onblur=async()=>{if(addTarget)return;const {data}=await sb.rpc("check_location",{p_location:formatLocation($("#a_location").value).text});$("#locWarn").textContent=data?.length?"⚠ Location already in use: "+data.map(x=>"Pallet "+x.pallet_number+" "+x.title).join("; "):""}
 const keepText=(id,k)=>{const v=$("#"+id).value.trim();if(!v)return null;return savedP&&savedP[k]!=null&&String(savedP[k]).trim().toLowerCase()===v.toLowerCase()?null:v};
 const keepNum=(id,k)=>{const v=Number($("#"+id).value)||null;if(v==null)return null;return savedP&&savedP[k]!=null&&Number(savedP[k])===v?null:v};
 $("#savePallet").onclick=async()=>{$("#saveMsg").textContent="";
@@ -775,53 +818,75 @@ $("#savePallet").onclick=async()=>{$("#saveMsg").textContent="";
   const cases=wholeOrNull($("#a_cases").value),casepack=wholeOrNull($("#a_casepack").value);
   if(cases==null){alert("Cases must be a whole number (0 or more).");return}
   if(casepack==null||casepack<1){alert("Casepack must be a whole number of 1 or more.");return}
-  if(!addTarget&&!$("#a_location").value.trim()){alert("Location is required.");return}
+  const loose=boxWhole($("#a_loose")),problem=unitsProblem(cases,casepack,loose);
+  if(problem){$("#saveMsg").textContent=problem;return}
+  const loc=formatLocation($("#a_location").value).text;
+  if(!addTarget&&!loc.trim()){alert("Location is required.");return}
   const numberText=!addTarget?$("#a_number").value.trim():"",keptSuggestion=suggestedNumber!=null&&!numberTyped&&numberText===String(suggestedNumber);
   const palletNumber=numberText===""||keptSuggestion?null:wholeOrNull(numberText);
   if(numberText!==""&&!keptSuggestion&&(palletNumber==null||palletNumber<1)){alert("Pallet number must be a whole number of 1 or more.");return}
-  const p={p_product_id:selectedProduct,p_upc:$("#a_upc").value||null,p_fnsku:$("#a_fnsku").value||null,p_other_identifier:null,p_item_number:$("#a_item").value||null,p_title:$("#a_title").value||null,p_asins:role==="owner"&&$("#a_asin").value?[$("#a_asin").value.trim()]:null,p_cases:cases,p_casepack:casepack,p_case_box_dimensions:keepText("a_case_dims","product_carton_dimensions"),p_case_box_weight_lb:keepNum("a_case_weight","product_carton_weight_lb"),p_item_dimensions:keepText("a_itemdims","item_dimensions"),p_item_weight_lb:keepNum("a_item_weight","item_weight_lb"),p_country_of_origin:keepText("a_country","country_of_origin"),p_label_status:$("#a_label").value};
+  const p={p_product_id:selectedProduct,p_upc:$("#a_upc").value||null,p_fnsku:$("#a_fnsku").value||null,p_other_identifier:null,p_item_number:$("#a_item").value||null,p_title:$("#a_title").value||null,p_asins:role==="owner"&&$("#a_asin").value?[$("#a_asin").value.trim()]:null,p_cases:cases,p_casepack:casepack,p_loose_units:loose||0,p_case_box_dimensions:keepText("a_case_dims","product_carton_dimensions"),p_case_box_weight_lb:keepNum("a_case_weight","product_carton_weight_lb"),p_item_dimensions:keepText("a_itemdims","item_dimensions"),p_item_weight_lb:keepNum("a_item_weight","item_weight_lb"),p_country_of_origin:keepText("a_country","country_of_origin"),p_label_status:$("#a_label").value};
   const btn=$("#savePallet");savingPallet=true;btn.disabled=true;btn.textContent="Saving…";
   try{
     const {data,error}=addTarget
-      ?await sb.rpc("add_pallet_line_v1",{...p,p_pallet_id:addTarget.pallet_id,p_expected_version:addTarget.row_version})
-      :await sb.rpc("create_pallet_v3",{...p,p_location:$("#a_location").value,p_pallet_number:palletNumber});
+      ?await sb.rpc("add_pallet_line_v2",{...p,p_pallet_id:addTarget.pallet_id,p_expected_version:addTarget.row_version})
+      :await sb.rpc("create_pallet_v4",{...p,p_location:loc,p_pallet_number:palletNumber});
     if(error){if(/belongs to another product/.test(String(error.message))){$("#saveMsg").textContent=error.message;return}alert(error.message+(String(error.message).includes(STALE)?"\n\nClose this window and refresh, then try again.":""));return}
     const made=Array.isArray(data)?data[0]:data;
-    if(made&&!addTarget){const n=Number(made.pallet_number);$("#okMsg").textContent=`Created pallet ${n} at ${$("#a_location").value.trim().toUpperCase()}.`+(palletNumber==null&&suggestedNumber!=null&&n!==suggestedNumber?` Pallet ${suggestedNumber} was taken a moment earlier, so this pallet got the next free number.`:"")}
+    if(made&&!addTarget){const n=Number(made.pallet_number);$("#okMsg").textContent=`Created pallet ${n} at ${loc}.`+(palletNumber==null&&suggestedNumber!=null&&n!==suggestedNumber?` Pallet ${suggestedNumber} was taken a moment earlier, so this pallet got the next free number.`:"")}
     else if(made&&addTarget)$("#okMsg").textContent=`Added to pallet ${addTarget.pallet_number}.`;
     close("addModal");addTarget=null;await load($("#search").value);
   }finally{savingPallet=false;btn.disabled=false;btn.textContent="Save Pallet"}
 }
-// Rollo 4 x 6 pallet label. Opens a label page and the normal print window; nothing is saved. Barcode: Code 128 of the
-// pallet number (JsBarcode, pinned version); scanning it into the search box shows this pallet first.
+// Rollo 4 x 6 pallet label, read sideways (6 wide, 4 tall): the page stays 4 x 6 and its content is turned a quarter. Opens a
+// label page and the normal print window; nothing is saved. Barcode: Code 128 of the pallet number (JsBarcode, pinned
+// version); scanning it into the search box shows this pallet first.
+// Everything is placed in printer dots (203 to the inch: 1218 x 812). Bars are whole dots wide and start on a dot; each end
+// keeps 10 bar widths and at least 1/4 inch white. The number is as large as fits; the bars take the height that is left.
 function printLabel(r){
   if(!r)return;
   const titles=[...new Set(current.filter(x=>Number(x.pallet_id)===Number(r.pallet_id)).map(x=>x.title))];
   const product=titles[0]?(titles[0]+(titles.length>1?` + ${titles.length-1} more`:"")):"";
-  const num=String(r.pallet_number),big=num.length<=4?"1.55in":(num.length===5?"1.25in":"1in");
+  const num=String(r.pallet_number);
   const w=window.open("","_blank");if(!w){alert("Allow pop-ups for this site to print labels.");return}
   w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Pallet ${esc(num)}</title>
 <style>@page{size:4in 6in;margin:0}html,body{margin:0}body{width:4in;height:6in;font-family:Arial,sans-serif;color:#000}
-.l{box-sizing:border-box;width:4in;height:6in;padding:.25in;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center}
-.k{font-size:.2in;letter-spacing:.04in}.n{font-weight:700;font-size:${big};line-height:1}.p{font-size:.17in;max-height:.5in;overflow:hidden}.d{font-size:.14in}svg{width:3.3in;height:1.15in}</style></head>
-<body><div class="l"><div class="k">PALLET</div><div class="n">${esc(num)}</div><svg id="bc"></svg><div class="p">${esc(product)}</div><div class="d">Printed ${esc(new Date().toLocaleDateString())}</div></div>
+.l{position:relative;width:4in;height:6in;overflow:hidden}.t{position:absolute;left:0;top:0;width:6in;height:4in;transform-origin:0 0;transform:translateX(4in) rotate(90deg)}
+.t>svg{position:absolute;left:0;top:0;width:6in;height:4in}.n{font-family:Arial,sans-serif;font-weight:700}#bc{shape-rendering:crispEdges}
+.f{position:absolute;left:.13in;right:.13in;bottom:.13in;height:.3in;display:flex;align-items:flex-end;gap:.15in;font-size:.125in;line-height:.15in;white-space:nowrap}
+.p{flex:1;text-align:center;max-height:.3in;overflow:hidden;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}</style></head>
+<body><div class="l"><div class="t"><svg viewBox="0 0 1218 812"><text class="n" id="n">${esc(num)}</text><svg id="bc"></svg></svg>
+<div class="f"><div class="k">PALLET</div><div class="p">${esc(product)}</div><div class="d">Printed ${esc(new Date().toLocaleDateString())}</div></div></div></div>
+<script>var top_=27,wide=1164,tall=406,c=document.createElement("canvas").getContext("2d"),n=document.getElementById("n");
+c.font="700 1000px Arial,sans-serif";var m=c.measureText(n.textContent),L=m.actualBoundingBoxLeft,R=m.actualBoundingBoxRight,A=m.actualBoundingBoxAscent,D=m.actualBoundingBoxDescent,
+s=Math.min(wide/(L+R),tall/(A+D));n.setAttribute("font-size",1000*s);n.setAttribute("x",609+(L-R)/2*s);n.setAttribute("y",top_+A*s);var below=Math.ceil(top_+(A+D)*s)+20;<\/script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js"><\/script>
-<script>try{JsBarcode("#bc",${JSON.stringify(num)},{format:"CODE128",displayValue:false,margin:0,height:110,width:3});}catch(e){document.getElementById("bc").outerHTML="<b>Barcode could not be drawn. Reload to retry.</b>"}window.onafterprint=()=>window.close();setTimeout(()=>window.print(),300);<\/script></body></html>`);
+<script>try{var num=${JSON.stringify(num)},o={format:"CODE128",displayValue:false,margin:0},e={};JsBarcode(e,num,o);
+var bars=e.encodings.map(function(x){return x.data}).join("").length,dots=1;while(bars*(dots+1)+2*Math.max(51,10*(dots+1))<=1218)dots++;
+o.width=dots;o.height=708-below;JsBarcode("#bc",num,o);var b=document.getElementById("bc");b.setAttribute("x",Math.floor((1218-bars*dots)/2));b.setAttribute("y",below);
+}catch(e){document.getElementById("bc").outerHTML='<text x="609" y="600" text-anchor="middle" font-size="40" font-weight="700">Barcode could not be drawn. Reload to retry.</text>'}window.onafterprint=()=>window.close();setTimeout(()=>window.print(),300);<\/script></body></html>`);
   w.document.close();
 }
 // Prompts: Cancel or an invalid number stops before anything is sent.
 function askWhole(label,min,def){const s=prompt(label,def==null?"":String(def));if(s==null)return null;const n=wholeOrNull(s);if(n==null||n<min){alert(label+" must be a whole number"+(min>0?" of "+min+" or more.":" (0 or more)."));return null}return n}
-// Duplicate adds new stock. Only Location and Number of Cases are entered; the server copies everything else from the source line
-// and leaves the source untouched. Each request is saved in this browser before it is sent (ids, location, cases; no costs) and
+// Duplicate adds new stock. Only Location, Full cases and Loose units are entered; the server copies everything else from the source line
+// and leaves the source untouched. Each request is saved in this browser before it is sent (ids, location, cases, loose units; no costs) and
 // removed once its outcome is known. A request whose answer was lost can only be resent unchanged, which cannot create a second pallet.
-const DUP_PREFIX="scg.portal.pendingDuplicate.v1.";
-function dupStored(id){try{for(const k of Object.keys(localStorage)){if(!k.startsWith(DUP_PREFIX))continue;const p=JSON.parse(localStorage.getItem(k));if(p&&Number(p.lineId)===Number(id)&&p.user===userId)return p}}catch(e){}return null}
-function dupDone(p){try{localStorage.removeItem(DUP_PREFIX+p.requestId)}catch(e){}}
+// Requests of this page are kept as v2: the page of before this change reads only v1, and would resend one without its loose units.
+// A v1 record (that page's own) is resent here exactly as that page would.
+const DUP_PREFIX="scg.portal.pendingDuplicate.v2.",DUP_PREFIX_OLD="scg.portal.pendingDuplicate.v1.",dupKey=p=>(p.loose===undefined?DUP_PREFIX_OLD:DUP_PREFIX)+p.requestId;
+function dupStored(id){try{for(const k of Object.keys(localStorage)){if(!k.startsWith(DUP_PREFIX)&&!k.startsWith(DUP_PREFIX_OLD))continue;const p=JSON.parse(localStorage.getItem(k));if(p&&Number(p.lineId)===Number(id)&&p.user===userId)return p}}catch(e){}return null}
+function dupDone(p){try{localStorage.removeItem(dupKey(p))}catch(e){}}
 function duplicateLine(id,title){
   const r=current.find(x=>Number(x.line_id)===Number(id));let pending=dupStored(id),busyDup=false;
   $("#smTitle").textContent=`Duplicate pallet ${r?r.pallet_number:""}`;
-  $("#smBody").innerHTML=`<p class="muted">${esc(title)}${r&&r.casepack?" \u2014 casepack "+esc(fmt(r.casepack)):""}</p>`+(pending?`<p class="warn">The last duplicate of this pallet (${esc(fmt(pending.cases))} cases at ${esc(pending.location)}) had no answer. Check it first: this resends the same request and cannot create a second pallet.</p>`:`<div class="grid2"><div><label>Location</label><input id="dupLocation" maxlength="60" autocomplete="off"></div><div><label>Number of Cases</label><input id="dupCases" type="number" min="1" step="1"></div></div>`)+`<p id="dupWarn" class="warn"></p><div class="row"><button id="dupCancel">Cancel</button><button id="dupSave" class="primary">${pending?"Check last duplicate":"Create pallet"}</button></div>`;
-  $("#simpleModal").classList.add("open");if(!pending)$("#dupLocation").focus();
+  $("#smBody").innerHTML=`<p class="muted">${esc(title)}${r&&r.casepack?" \u2014 casepack "+esc(fmt(r.casepack)):""}</p>`+(pending?`<p class="warn">The last duplicate of this pallet (${esc(fmt(pending.cases))} cases${pending.loose?` + ${esc(fmt(pending.loose))} loose units`:""} at ${esc(pending.location)}) had no answer. Check it first: this resends the same request and cannot create a second pallet.</p>`:`<div class="grid2"><div><label>Location</label><input id="dupLocation" maxlength="60" autocomplete="off"></div></div><div class="grid" style="margin-top:10px"><div><label>Full cases</label><input id="dupCases" type="number" min="0" step="1"></div><div><label>Casepack</label><input id="dupCasepack" class="total" readonly tabindex="-1" aria-label="Casepack" value="${esc(raw(r?.casepack))}"></div><div><label>Loose units</label><input id="dupLoose" type="number" min="0" step="1"></div><div><label>Total units</label><input id="dupTotal" class="total" readonly tabindex="-1" aria-label="Total units"></div></div>`)+`<p id="dupWarn" class="warn"></p><div class="row"><button id="dupCancel">Cancel</button><button id="dupSave" class="primary">${pending?"Check last duplicate":"Create pallet"}</button></div>`;
+  $("#simpleModal").classList.add("open");if(!pending){
+    bindLocation($("#dupLocation"));
+    const total=()=>{$("#dupTotal").value=totalUnits(boxWhole($("#dupCases")),boxWhole($("#dupCasepack")),boxWhole($("#dupLoose")))};
+    $("#dupCases").addEventListener("input",total);$("#dupLoose").addEventListener("input",total);
+    $("#dupLocation").focus();
+  }
   $("#dupCancel").onclick=()=>{if(!busyDup)close("simpleModal")};
   $("#dupSave").onclick=async()=>{
     if(busyDup)return;
@@ -829,17 +894,23 @@ function duplicateLine(id,title){
     busyDup=true;btn.disabled=true;msg.textContent="";
     try{
       if(!pending){
-        const loc=$("#dupLocation").value.trim().toUpperCase(),cases=wholeOrNull($("#dupCases").value);
-        if(!loc){msg.textContent="Location is required.";return}
-        if(cases==null||cases<1){msg.textContent="Number of Cases must be a whole number of 1 or more.";return}
+        const loc=formatLocation($("#dupLocation").value).text,cases=wholeOrNull($("#dupCases").value),loose=boxWhole($("#dupLoose")),casepack=boxWhole($("#dupCasepack"));
+        if(!loc.trim()){msg.textContent="Location is required.";return}
+        if(cases==null){msg.textContent="Full cases must be a whole number of 0 or more.";return}
+        const problem=unitsProblem(cases,casepack,loose);
+        if(problem){msg.textContent=problem;return}
+        if(!cases&&!loose){msg.textContent="Enter at least 1 full case or 1 loose unit";return}
         const {data:hits}=await sb.rpc("check_location",{p_location:loc});
         if(hits&&hits.length&&!confirm(`Location ${loc} is already in use by pallet(s) ${[...new Set(hits.map(x=>x.pallet_number))].join(", ")}. Continue?`))return;
-        const request={requestId:crypto.randomUUID(),user:userId,lineId:Number(id),location:loc,cases};
-        localStorage.setItem(DUP_PREFIX+request.requestId,JSON.stringify(request));
+        const request={requestId:crypto.randomUUID(),user:userId,lineId:Number(id),location:loc,cases,loose:loose||0,casepack:casepack||null};
+        localStorage.setItem(dupKey(request),JSON.stringify(request));
         pending=request;
       }
-      const p=pending,{data,error,status}=await sb.rpc("duplicate_pallet_line_v2",{p_request_id:p.requestId,p_source_line_id:p.lineId,p_location:p.location,p_cases:p.cases});
+      const p=pending,args={p_request_id:p.requestId,p_source_line_id:p.lineId,p_location:p.location,p_cases:p.cases};
+      const {data,error,status}=p.loose===undefined?await sb.rpc("duplicate_pallet_line_v2",args):await sb.rpc("duplicate_pallet_line_v3",{...args,p_loose_units:p.loose,p_casepack:p.casepack});
       if(error){
+        // Nothing was saved, and this window's numbers are out of date: the list is read again for the next Duplicate.
+        if(/^The casepack of this pallet changed/.test(error.message)){dupDone(p);pending=null;msg.textContent=error.message;btn.classList.add("hide");load($("#search").value);return}
         // Only the database's own refusal of the request itself settles it. A lost answer, an authorization failure or another
         // user's retry says nothing about whether the first send was saved.
         if((status===400||status===409)&&/^[0-9A-Z]{5}$/.test(String(error.code||""))&&!/different duplicate/i.test(error.message)){dupDone(p);pending=null;msg.textContent=error.message}
